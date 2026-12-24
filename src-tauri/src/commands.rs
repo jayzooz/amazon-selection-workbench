@@ -98,8 +98,9 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
             return Err("抓取时间只能包含数字和冒号".to_string());
         }
     }
-    let h: u32 = t[0..2].parse().unwrap_or(99);
-    let m: u32 = t[3..5].parse().unwrap_or(99);
+    let mut parts = t.split(':');
+    let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(99);
+    let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(99);
     if h > 23 || m > 59 {
         return Err("抓取时间超出范围（00:00 - 23:59）".to_string());
     }

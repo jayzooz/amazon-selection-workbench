@@ -1,6 +1,6 @@
 [package]
 name = "amazon-selection-workbench"
-version = "0.1.1"
+version = "0.1.2"
 description = "Amazon 选品工作台（桌面版）"
 authors = ["PUTAOLI"]
 edition = "2021"
@@ -22,7 +22,6 @@ chrono = { version = "0.4", features = ["serde"] }
 url = "2"
 
 [profile.release]
-panic = "abort"
 codegen-units = 1
 lto = true
 opt-level = "s"

@@ -412,7 +412,7 @@ pub fn parse_list_page(text: &str, kind: &str, cat: &Category) -> Vec<RawItem> {
     let mut items: Vec<RawItem> = Vec::new();
     for (idx, chunk) in parts.iter().enumerate() {
         let card: &str = match chunk.find("</li>") {
-            Some(p) => &chunk[..p],
+            Some(p) => slice_range(chunk, 0, p),
             None => chunk,
         };
         let asin = match re_asin1
@@ -493,7 +493,10 @@ pub async fn fetch_list_with_retry(
         attempts += 1;
         let res: Result<Vec<RawItem>, FetchError> = match fetch_html(client, &url).await {
             Ok(html) => {
-                let items = parse_list_page(&html, kind, cat);
+                let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    parse_list_page(&html, kind, cat)
+                }));
+                let items = parsed.unwrap_or_else(|_| Vec::new());
                 if items.is_empty() {
                     Err(FetchError::Parse("页面未解析到商品（空榜单或页面改版）".into()))
                 } else {
@@ -523,6 +526,22 @@ pub async fn fetch_list_with_retry(
 }
 
 // ---------- 商品详情页 ----------
+
+
+/// Slice a byte range safely: never panics when an offset lands inside a
+/// multi-byte UTF-8 character (fixed-size windows over real HTML can).
+pub fn slice_range(s: &str, start: usize, len: usize) -> &str {
+    let n = s.len();
+    let mut a = start.min(n);
+    while a < n && !s.is_char_boundary(a) {
+        a += 1;
+    }
+    let mut b = a.saturating_add(len).min(n);
+    while b > a && !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    &s[a..b]
+}
 
 /// 解析商品详情页（/dp/ASIN）。缺失字段返回 None，不编造。
 pub fn parse_detail_page(html: &str, asin: &str) -> ProductDetail {
@@ -589,8 +608,7 @@ pub fn parse_detail_page(html: &str, asin: &str) -> ProductDetail {
 
     // 价格：优先 corePrice 区块
     let price_section = if let Some(pos) = html.find("id=\"corePrice") {
-        let end = (pos + 40000).min(html.len());
-        &html[pos..end]
+        slice_range(html, pos, 40000)
     } else {
         html
     };
@@ -598,8 +616,7 @@ pub fn parse_detail_page(html: &str, asin: &str) -> ProductDetail {
 
     // 五点描述
     if let Some(pos) = html.find("id=\"feature-bullets\"") {
-        let end = (pos + 30000).min(html.len());
-        let block = &html[pos..end];
+        let block = slice_range(html, pos, 30000);
         let re_li = Regex::new(r#"(?s)<span class="a-list-item">(.*?)</span>"#).unwrap();
         let mut bullets: Vec<String> = Vec::new();
         for c in re_li.captures_iter(block) {
@@ -627,11 +644,10 @@ pub fn parse_detail_page(html: &str, asin: &str) -> ProductDetail {
     // 副图：从 colorImages 区块取 hiRes
     let mut images: Vec<String> = Vec::new();
     if let Some(start) = html.find("'colorImages'") {
-        let end = html[start..]
-            .find("'colorToAsin'")
-            .map(|p| start + p)
-            .unwrap_or((start + 80000).min(html.len()));
-        let block = &html[start..end];
+        let block = match html[start..].find("'colorToAsin'") {
+            Some(p) => slice_range(html, start, p),
+            None => slice_range(html, start, 80000),
+        };
         let re_hi = Regex::new(r#""hiRes":"([^"]+)""#).unwrap();
         for c in re_hi.captures_iter(block) {
             let u = c[1].replace("\\/", "/");
@@ -663,8 +679,7 @@ pub fn parse_detail_page(html: &str, asin: &str) -> ProductDetail {
 
     // BSR（Best Sellers Rank）
     if let Some(pos) = html.find("Best Sellers Rank") {
-        let end = (pos + 2500).min(html.len());
-        let block = &html[pos..end];
+        let block = slice_range(html, pos, 2500);
         let text_clean = clean_text(block);
         let re_bsr = Regex::new(r#"#([\d,]+)\s+in\s+([^#(]+?)(?=\s*\(|\s*#|\s+ASIN|$)"#).unwrap();
         let mut found: Vec<(u32, String)> = Vec::new();
@@ -694,8 +709,7 @@ pub fn parse_detail_page(html: &str, asin: &str) -> ProductDetail {
 
     // 类目路径（面包屑）
     if let Some(pos) = html.find("id=\"wayfinding-breadcrumbs_feature_div\"") {
-        let end = (pos + 6000).min(html.len());
-        let block = &html[pos..end];
+        let block = slice_range(html, pos, 6000);
         let re_a = Regex::new(r#"class="a-link-normal a-color-tertiary"[^>]*>\s*([^<]+?)\s*</a>"#)
             .unwrap();
         let mut crumbs: Vec<String> = Vec::new();
@@ -727,7 +741,19 @@ pub async fn fetch_detail(client: &reqwest::Client, asin: &str) -> ProductDetail
         match fetch_html(client, &url).await {
             Ok(html) => {
                 sleep_rand(2.5, 2.0).await;
-                return parse_detail_page(&html, asin);
+                let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    parse_detail_page(&html, asin)
+                }));
+                return match parsed {
+                    Ok(d) => d,
+                    Err(_) => ProductDetail {
+                        asin: asin.to_string(),
+                        fetched_at: now_iso(),
+                        ok: false,
+                        error: Some("详情页解析异常（已兜底，不影响使用）".to_string()),
+                        ..Default::default()
+                    },
+                };
             }
             Err(e) => {
                 last_err = e.msg();
