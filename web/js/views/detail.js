@@ -11,7 +11,7 @@
         return;
       }
       window.App.state.lastAsin = asin;
-      el.innerHTML = '<div class="card card-pad"><div class="muted">Loading ' + UI.esc(asin) + ' (first view fetches the detail page, ~2-4s) ...</div></div>';
+      el.innerHTML = '<div class="card card-pad"><div class="muted">正在读取商品 ' + UI.esc(asin) + ' 详情（首次查看会实时抓取详情页，约 2-4 秒）...</div></div>';
       try {
         const d = await window.App.invoke('get_item', { asin: asin, force: !!(params && params.force) });
         current = d;

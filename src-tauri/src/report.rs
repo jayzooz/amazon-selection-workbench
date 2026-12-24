@@ -42,14 +42,6 @@ fn fnm(n: Option<u32>) -> String {
     }
 }
 
-fn fb(b: bool) -> String {
-    if b {
-        "是".to_string()
-    } else {
-        "否".to_string()
-    }
-}
-
 pub fn generate(d: &Path, threshold: f64) -> Result<ReportResult, String> {
     let dash = store::build_dashboard(d, threshold)?;
     let date = dash.overview.date.clone();

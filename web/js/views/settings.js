@@ -14,7 +14,7 @@
         '<div class="form-grid">' +
         '<label>每日自动抓取时间</label><input type="time" id="stTime" value="' + UI.esc(s.crawl_time) + '">' +
         '<div class="hint">默认 08:30。软件运行时到点自动抓；若错过则在下次启动后自动补抓（今日已有快照则不重复抓）。</div>' +
-        '<label>启动时自动检查更新</label><div class="row"><label class="row" style="gap:6px"><input type="checkbox" id="stAuto" ' + (s.auto_crawl ? 'checked' : '') + '> 到点自动抓取今日数据</label></div>' +
+        '<label>自动抓取今日数据</label><div class="row"><label class="row" style="gap:6px"><input type="checkbox" id="stAuto" ' + (s.auto_crawl ? 'checked' : '') + '> 到点自动抓取今日数据</label></div>' +
         '<div class="hint">关闭后仍可随时点击顶部「刷新数据」手动抓取。</div>' +
         '<label>数据目录</label><div class="row"><input type="text" id="stDir" style="flex:1;min-width:320px" value="' + UI.esc(info.data_dir) + '" placeholder="' + UI.esc(info.default_data_dir) + '">' +
         '<button class="btn small" onclick="Views.settings.resetDir()">恢复默认</button></div>' +
