@@ -1,0 +1,18 @@
+{
+  "name": "amazon-selection-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Amazon 选品工作台 (Tauri 2 desktop)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  },
+  "dependencies": {
+    "echarts": "^6.1.0",
+    "xlsx": "^0.18.5"
+  }
+}

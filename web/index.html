@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Amazon 选品工作台</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">AW</div>
+      <div>
+        <div class="brand-name">选品工作台</div>
+        <div class="brand-sub">Amazon US · PUTAOLI</div>
+      </div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot" id="sidebarFoot">v0.1.0</div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <div class="top-title" id="topTitle">今日看板</div>
+      <span class="top-date" id="topDate">数据日期 —</span>
+      <span class="top-status" id="topStatus">就绪</span>
+      <div class="top-spacer"></div>
+      <button class="btn small ghost" id="btnTheme">☾ 深色</button>
+      <button class="btn small" id="btnRefresh">刷新数据</button>
+      <button class="btn small" id="btnUpdate">检查更新</button>
+      <button class="btn small" id="btnSettings">设置</button>
+    </header>
+    <main class="content" id="content"></main>
+  </div>
+</div>
+<div id="modalRoot"></div>
+<div class="toast-wrap" id="toastRoot"></div>
+<script src="vendor/echarts.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="js/util.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/views/dashboard.js"></script>
+<script src="js/views/categories.js"></script>
+<script src="js/views/detail.js"></script>
+<script src="js/views/watch.js"></script>
+<script src="js/views/report.js"></script>
+<script src="js/views/settings.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,473 @@
+//! Tauri command handlers.
+use crate::amazon;
+use crate::crawler;
+use crate::model::*;
+use crate::report::{self, ReportResult};
+use crate::state::{AppState, Settings, SettingsView};
+use crate::store;
+use serde::Serialize;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
+
+pub const DEFAULT_ENDPOINT: &str =
+    "https://github.com/jayzooz/amazon-selection-workbench/releases/latest/download/latest.json";
+
+#[derive(Serialize, Clone, Debug)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub current_version: String,
+    pub notes: Option<String>,
+    pub date: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct UpdateProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ExportResult {
+    pub path: String,
+}
+
+fn b64_val(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for ch in s.bytes() {
+        if ch == b'=' || ch == b'\n' || ch == b'\r' || ch == b' ' {
+            continue;
+        }
+        let v = b64_val(ch).ok_or_else(|| "Base64 数据无效".to_string())?;
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn settings_view(app: &AppHandle, st: &AppState) -> SettingsView {
+    let s = st.settings.lock().unwrap().clone();
+    SettingsView {
+        settings: s,
+        version: app.package_info().version.to_string(),
+        base_dir: st.base.to_string_lossy().to_string(),
+        default_data_dir: st.default_data_dir().to_string_lossy().to_string(),
+        data_dir: st.data_dir().to_string_lossy().to_string(),
+        default_endpoint: DEFAULT_ENDPOINT.to_string(),
+        app_name: "Amazon 选品工作台".to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(app: AppHandle, state: State<'_, Arc<AppState>>) -> SettingsView {
+    settings_view(&app, &state)
+}
+
+pub fn validate_settings(s: &Settings) -> Result<(), String> {
+    let t = s.crawl_time.trim();
+    if t.len() != 5 || !t.contains(':') {
+        return Err("抓取时间格式应为 HH:MM，例如 08:30".to_string());
+    }
+    for (i, c) in t.chars().enumerate() {
+        if i == 2 {
+            if c != ':' {
+                return Err("抓取时间格式应为 HH:MM，例如 08:30".to_string());
+            }
+        } else if !c.is_ascii_digit() {
+            return Err("抓取时间只能包含数字和冒号".to_string());
+        }
+    }
+    let h: u32 = t[0..2].parse().unwrap_or(99);
+    let m: u32 = t[3..5].parse().unwrap_or(99);
+    if h > 23 || m > 59 {
+        return Err("抓取时间超出范围（00:00 - 23:59）".to_string());
+    }
+    if !(0.0..=100.0).contains(&s.threshold) {
+        return Err("潜力分阈值必须在 0 到 100 之间".to_string());
+    }
+    if let Some(ep) = &s.update_endpoint {
+        let e = ep.trim();
+        if !e.is_empty() && !(e.starts_with("http://") || e.starts_with("https://")) {
+            return Err("更新源地址需以 http:// 或 https:// 开头".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_settings(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    settings: Settings,
+) -> Result<SettingsView, String> {
+    validate_settings(&settings)?;
+    {
+        let mut cur = state.settings.lock().unwrap();
+        let mut s = settings.clone();
+        s.crawl_time = settings.crawl_time.trim().to_string();
+        s.data_dir = match &settings.data_dir {
+            Some(d) if !d.trim().is_empty() => Some(d.trim().to_string()),
+            _ => None,
+        };
+        s.update_endpoint = match &settings.update_endpoint {
+            Some(e) if !e.trim().is_empty() => Some(e.trim().to_string()),
+            _ => None,
+        };
+        *cur = s;
+    }
+    state.save_settings()?;
+    let _ = std::fs::create_dir_all(state.data_dir());
+    state.log_line("app.log", "settings saved");
+    Ok(settings_view(&app, &state))
+}
+
+#[tauri::command]
+pub fn get_dashboard(state: State<'_, Arc<AppState>>) -> Result<Dashboard, String> {
+    let threshold = state.settings.lock().unwrap().threshold;
+    store::build_dashboard(&state.data_dir(), threshold)
+}
+
+#[tauri::command]
+pub fn get_categories(state: State<'_, Arc<AppState>>) -> Vec<CategoryStatus> {
+    let ddir = state.data_dir();
+    if let Some(dt) = store::latest_date(&ddir) {
+        if let Some(s) = store::load_snapshot(&ddir, &dt) {
+            if !s.categories.is_empty() {
+                return s.categories;
+            }
+        }
+    }
+    let mut cats = store::load_cat_cache(&ddir);
+    if cats.is_empty() {
+        cats = amazon::fallback_categories();
+    }
+    cats.into_iter()
+        .map(|c| CategoryStatus {
+            slug: c.slug,
+            name: c.name,
+            zh: c.zh,
+            best: ListStatus {
+                status: "pending".to_string(),
+                ..Default::default()
+            },
+            new_rel: ListStatus {
+                status: "pending".to_string(),
+                ..Default::default()
+            },
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn get_category(state: State<'_, Arc<AppState>>, slug: String) -> Result<CategoryView, String> {
+    store::build_category_view(&state.data_dir(), &slug)
+}
+
+#[tauri::command]
+pub fn get_crawl_status(state: State<'_, Arc<AppState>>) -> CrawlStatus {
+    state.crawl.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn start_crawl(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if state.crawling.load(Ordering::SeqCst) {
+        return Err("正在抓取中，请稍候".to_string());
+    }
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        crawler::run_crawl(app, st, false).await;
+    });
+    Ok(())
+}
+
+
+fn detail_is_fresh(d: &ProductDetail) -> bool {
+    let s: String = d.fetched_at.chars().take(10).collect();
+    match (
+        chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d"),
+        chrono::Local::now().date_naive(),
+    ) {
+        (Ok(dt), today) => (today - dt).num_days() < 3,
+        _ => false,
+    }
+}
+
+#[tauri::command]
+pub async fn get_item(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+    force: Option<bool>,
+) -> Result<ItemView, String> {
+    let st = state.inner().clone();
+    let ddir = st.data_dir();
+    let (item, snap_date) = store::find_item(&ddir, &asin)?;
+    let force = force.unwrap_or(false);
+    let path = ddir.join("details").join(format!("{}.json", asin));
+    let cached: Option<ProductDetail> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let detail = match cached {
+        Some(c) if !force && detail_is_fresh(&c) => c,
+        other => {
+            let d = amazon::fetch_detail(&st.client, &asin).await;
+            if d.ok {
+                let _ = std::fs::create_dir_all(ddir.join("details"));
+                if let Ok(t) = serde_json::to_string(&d) {
+                    let _ = std::fs::write(&path, t);
+                }
+                d
+            } else if let Some(c) = other {
+                let mut c2 = c;
+                c2.error = Some(format!(
+                    "最新抓取失败，显示的是缓存数据：{}",
+                    d.error.clone().unwrap_or_default()
+                ));
+                c2
+            } else {
+                d
+            }
+        }
+    };
+    let detail_date = detail.fetched_at.clone();
+    Ok(ItemView {
+        item,
+        detail,
+        detail_date,
+        snapshot_date: snap_date,
+    })
+}
+
+#[tauri::command]
+pub fn get_watchlist(state: State<'_, Arc<AppState>>) -> Vec<WatchRow> {
+    store::watch_rows(&state.data_dir())
+}
+
+#[tauri::command]
+pub fn watch_add(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+    priority: String,
+    note: String,
+) -> Result<Vec<WatchRow>, String> {
+    let ddir = state.data_dir();
+    let mut list = store::load_watchlist(&ddir);
+    if list.iter().any(|w| w.asin == asin) {
+        return Err("该商品已在选品池中".to_string());
+    }
+    let (item, _) = store::find_item(&ddir, &asin)?;
+    list.push(WatchEntry {
+        asin,
+        priority: if priority.is_empty() { "B".into() } else { priority },
+        note,
+        added_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+        title: item.title.clone(),
+        image: item.image.clone(),
+        price_at_add: item.price,
+        rating_at_add: item.rating,
+        reviews_at_add: item.reviews,
+    });
+    store::save_watchlist(&ddir, &list)?;
+    Ok(store::watch_rows(&ddir))
+}
+
+#[tauri::command]
+pub fn watch_update(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+    priority: String,
+    note: String,
+) -> Result<Vec<WatchRow>, String> {
+    let ddir = state.data_dir();
+    let mut list = store::load_watchlist(&ddir);
+    if let Some(w) = list.iter_mut().find(|w| w.asin == asin) {
+        w.priority = priority;
+        w.note = note;
+    }
+    store::save_watchlist(&ddir, &list)?;
+    Ok(store::watch_rows(&ddir))
+}
+
+#[tauri::command]
+pub fn watch_remove(state: State<'_, Arc<AppState>>, asin: String) -> Result<Vec<WatchRow>, String> {
+    let ddir = state.data_dir();
+    let mut list = store::load_watchlist(&ddir);
+    list.retain(|w| w.asin != asin);
+    store::save_watchlist(&ddir, &list)?;
+    Ok(store::watch_rows(&ddir))
+}
+
+#[tauri::command]
+pub fn save_export(
+    state: State<'_, Arc<AppState>>,
+    filename: String,
+    base64_data: String,
+) -> Result<ExportResult, String> {
+    let safe: String = filename
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let dir = state.data_dir().join("exports");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(safe);
+    let bytes = b64_decode(&base64_data)?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(ExportResult {
+        path: path.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn open_path(app: AppHandle, path: String) -> Result<(), String> {
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("只允许打开 http/https 链接".to_string());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn generate_report(state: State<'_, Arc<AppState>>) -> Result<ReportResult, String> {
+    let threshold = state.settings.lock().unwrap().threshold;
+    let r = report::generate(&state.data_dir(), threshold)?;
+    state.log_line("app.log", &format!("report generated: {}", r.html_path));
+    Ok(r)
+}
+
+#[tauri::command]
+pub fn get_logs(state: State<'_, Arc<AppState>>, kind: String) -> Vec<String> {
+    let name = match kind.as_str() {
+        "update" => "update.log",
+        "app" => "app.log",
+        _ => "crawl.log",
+    };
+    let p = state.base.join("logs").join(name);
+    let txt = std::fs::read_to_string(p).unwrap_or_default();
+    let lines: Vec<String> = txt.lines().map(|s| s.to_string()).collect();
+    let start = lines.len().saturating_sub(200);
+    lines[start..].to_vec()
+}
+
+fn build_updater(
+    app: &AppHandle,
+    endpoint: Option<String>,
+) -> Result<tauri_plugin_updater::Updater, String> {
+    let ep = endpoint.unwrap_or_default();
+    let ep = ep.trim().to_string();
+    if ep.is_empty() {
+        app.updater().map_err(|e| e.to_string())
+    } else {
+        let url = url::Url::parse(&ep).map_err(|e| format!("更新源地址无效: {}", e))?;
+        app.updater_builder()
+            .endpoints(vec![url])
+            .map_err(|e| e.to_string())?
+            .build()
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn check_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<UpdateInfo>, String> {
+    let endpoint = state.settings.lock().unwrap().update_endpoint.clone();
+    let updater = build_updater(&app, endpoint)?;
+    match updater.check().await {
+        Ok(Some(u)) => {
+            state.log_line(
+                "update.log",
+                &format!("update available: {} -> {}", u.current_version, u.version),
+            );
+            Ok(Some(UpdateInfo {
+                version: u.version.clone(),
+                current_version: u.current_version.clone(),
+                notes: u.body.clone(),
+                date: u.date.map(|d| d.to_string()),
+            }))
+        }
+        Ok(None) => {
+            state.log_line("update.log", "no update available");
+            Ok(None)
+        }
+        Err(e) => {
+            state.log_line("update.log", &format!("check failed: {}", e));
+            Err(format!("检查更新失败: {}", e))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let endpoint = state.settings.lock().unwrap().update_endpoint.clone();
+    let updater = build_updater(&app, endpoint)?;
+    let update = match updater.check().await {
+        Ok(Some(u)) => u,
+        Ok(None) => return Err("当前已是最新版本".to_string()),
+        Err(e) => return Err(format!("检查更新失败: {}", e)),
+    };
+    let version = update.version.clone();
+    state.log_line("update.log", &format!("downloading update {}", version));
+    let _ = app.emit(
+        "update_progress",
+        UpdateProgress {
+            stage: "downloading".to_string(),
+            downloaded: 0,
+            total: None,
+            message: "正在下载并安装更新...".to_string(),
+        },
+    );
+    let res = update.download_and_install(|_chunk: usize, _total: Option<u64>| {}, || {}).await;
+    if let Err(e) = res {
+        state.log_line("update.log", &format!("install failed: {}", e));
+        return Err(format!("更新安装失败: {}", e));
+    }
+    state.log_line("update.log", &format!("update {} installed, restarting", version));
+    let _ = app.emit(
+        "update_progress",
+        UpdateProgress {
+            stage: "done".to_string(),
+            downloaded: 0,
+            total: None,
+            message: "更新安装完成，正在重启...".to_string(),
+        },
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    app.restart();
+}
+
+#[tauri::command]
+pub fn js_log(state: State<'_, Arc<AppState>>, msg: String) {
+    state.log_line("app.log", &format!("[ui] {}", msg));
+}
