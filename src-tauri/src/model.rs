@@ -277,6 +277,8 @@ pub struct CrawlSummary {
     pub total_categories: usize,
     pub pages_ok: usize,
     pub pages_failed: usize,
+    #[serde(default)]
+    pub pages_empty: usize,
     pub items_total: usize,
     pub unique_asins: usize,
     pub price_missing: usize,
@@ -298,6 +300,8 @@ pub struct CrawlFailure {
 pub struct CrawlStatus {
     #[serde(default)]
     pub running: bool,
+    #[serde(default)]
+    pub paused: bool,
     #[serde(default)]
     pub done: usize,
     #[serde(default)]

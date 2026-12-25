@@ -257,6 +257,18 @@ pub fn export_ai_pack(d: &Path, asin: &str) -> Result<AiPackResult, String> {
     let dir = d.join("ai_packs").join(format!("{}_{}", asin, today));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
+    // 若已导入真实评论（C3），保留 reviews.json 与来源标记，不覆盖
+    let existing_reviews: Option<serde_json::Value> = std::fs::read_to_string(dir.join("reviews.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let real_reviews = existing_reviews
+        .as_ref()
+        .and_then(|v| v.get("items"))
+        .and_then(|i| i.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    let reviews_source = if real_reviews { "xlsx" } else { "missing" };
+
     // keyword seeds: top items in the same category from the latest snapshot
     let mut seeds: Vec<serde_json::Value> = Vec::new();
     if let Some(snap) = store::load_snapshot(d, &snap_date) {
@@ -284,7 +296,7 @@ pub fn export_ai_pack(d: &Path, asin: &str) -> Result<AiPackResult, String> {
         "score": item.score, "breakdown": item.breakdown, "tags": item.tags,
         "snapshot_date": snap_date, "detail_fetched_at": detail.fetched_at,
         "detail_error": detail.error, "link": item.link, "image": item.image,
-        "threshold": threshold, "reviews_source": "missing",
+        "threshold": threshold, "reviews_source": reviews_source,
         "generated_at": amazon::now_iso()
     });
     let mut detail_md = format!(
@@ -308,16 +320,22 @@ pub fn export_ai_pack(d: &Path, asin: &str) -> Result<AiPackResult, String> {
         }
     }
     let result_rel = format!("data/ai_results/{}/result.json", asin);
+    let reviews_note = if real_reviews {
+        "reviews.json（已导入真实评论正文）"
+    } else {
+        "reviews.json（当前无评论正文，可导入卖家精灵 xlsx 或用 amazon-review-analyzer 补）"
+    };
     let prompt = format!(
         "请分析 Amazon 商品 {}（{}）。\n\
          数据目录: {}\n\
-         包含 meta.json、detail.md、keywords_seed.json、reviews.json（当前无评论正文）。\n\
+         包含 meta.json、detail.md、keywords_seed.json、{}。\n\
          请按需调用技能：amazon-review-analyzer（评论）、amazon-listing-optimization（Listing 诊断）、amazon-keyword-research（关键词）、amazon-product-research（产品机会）。\n\
          把结构化结果写到应用数据目录下的 {}，字段参考 v0.2方案.md 的 C.3 schema（review_insights / listing_audit / keywords / suggestions / skills_used / generated_at / data_gaps）。\n\
          缺失数据一律标注未知，不要编造。",
         asin,
         item.title,
         dir.display(),
+        reviews_note,
         result_rel
     );
     let files = vec![
@@ -333,16 +351,164 @@ pub fn export_ai_pack(d: &Path, asin: &str) -> Result<AiPackResult, String> {
         dir.join("keywords_seed.json"),
         serde_json::to_string_pretty(&seeds).unwrap_or_default(),
     );
-    let _ = std::fs::write(
-        dir.join("reviews.json"),
-        "{\"source\":\"missing\",\"note\":\"应用未抓取评论正文；请用 WorkBuddy 技能或付费导出 xlsx 补充\",\"items\":[]}\n",
-    );
+    if !real_reviews {
+        let _ = std::fs::write(
+            dir.join("reviews.json"),
+            "{\"source\":\"missing\",\"note\":\"应用未抓取评论正文；请用 WorkBuddy 技能或导入卖家精灵 xlsx 补充\",\"items\":[]}\n",
+        );
+    }
     let _ = std::fs::write(dir.join("prompt.txt"), &prompt);
+
+    // C 待办文件：供 WorkBuddy 自动化扫描并调用技能分析
+    let pending = serde_json::json!({
+        "asin": asin,
+        "status": "pending",
+        "created_at": amazon::now_iso(),
+        "pack_dir": dir.to_string_lossy().to_string(),
+        "result_path": d.join("ai_results").join(asin).join("result.json").to_string_lossy().to_string(),
+        "reviews_source": reviews_source,
+        "prompt": prompt
+    });
+    let tasks_dir = d.join("ai_tasks");
+    let _ = std::fs::create_dir_all(&tasks_dir);
+    let _ = std::fs::write(
+        tasks_dir.join(format!("{}.pending.json", asin)),
+        serde_json::to_string_pretty(&pending).unwrap_or_default(),
+    );
+
     Ok(AiPackResult {
         dir: dir.to_string_lossy().to_string(),
         prompt,
         files,
     })
+}
+
+/// 从卖家精灵导出的评论 xlsx/csv 导入真实评论到 ai_packs/<ASIN>_<日期>/reviews.json。
+/// 列名自动识别（中英别名），返回导入条数。
+pub fn import_reviews(d: &Path, asin: &str, path: &str) -> Result<usize, String> {
+    use calamine::{open_workbook_auto, Data, Reader};
+    let p = Path::new(path);
+    if !p.exists() {
+        return Err(format!("文件不存在: {}", path));
+    }
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    if ext == "csv" {
+        let content = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+        for line in content.lines().take(5000) {
+            let cells: Vec<String> = split_csv_line(line).into_iter().map(|s| s.trim().trim_matches('"').to_string()).collect();
+            rows.push(cells);
+        }
+    } else {
+        let mut wb = open_workbook_auto(p).map_err(|e| format!("打开表格失败: {}", e))?;
+        let range = wb
+            .worksheet_range_at(0)
+            .ok_or_else(|| "表格无工作表".to_string())?
+            .map_err(|e| format!("读取工作表失败: {}", e))?;
+        for row in range.rows().take(5000) {
+            rows.push(
+                row.iter()
+                    .map(|c| match c {
+                        Data::Empty => String::new(),
+                        Data::String(s) => s.clone(),
+                        Data::Float(f) => if f.fract() == 0.0 { format!("{}", *f as i64) } else { format!("{}", f) },
+                        Data::Int(i) => format!("{}", i),
+                        Data::Bool(b) => format!("{}", b),
+                        _ => c.to_string(),
+                    })
+                    .collect(),
+            );
+        }
+    }
+    if rows.len() < 2 {
+        return Err("表格至少需要表头 + 1 行评论".to_string());
+    }
+    let header = &rows[0];
+    let idx = |aliases: &[&str]| -> Option<usize> {
+        header.iter().position(|h| {
+            let low = h.to_lowercase();
+            aliases.iter().any(|a| low.contains(a))
+        })
+    };
+    let i_star = idx(&["星级", "评分", "star", "rating"]);
+    let i_title = idx(&["标题", "title"]);
+    let i_body = idx(&["评论内容", "评论正文", "内容", "review", "content", "comment", "body"]);
+    let i_date = idx(&["评论时间", "时间", "日期", "date"]);
+    let i_author = idx(&["买家", "昵称", "author", "user", "reviewer"]);
+    let i_helpful = idx(&["有用", "点赞", "helpful"]);
+    let i_body = match i_body {
+        Some(i) => i,
+        None => return Err("未识别到评论正文列（期望列名含：评论内容/评论正文/内容/review/content/comment/body）".to_string()),
+    };
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    for r in rows.iter().skip(1) {
+        let get = |i: Option<usize>| -> String { i.and_then(|k| r.get(k)).cloned().unwrap_or_default().trim().to_string() };
+        let body = get(Some(i_body));
+        if body.is_empty() {
+            continue;
+        }
+        let star = get(i_star).parse::<f64>().ok().or_else(|| {
+            let s = get(i_star);
+            let n: String = s.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            n.parse::<f64>().ok()
+        });
+        items.push(serde_json::json!({
+            "star": star,
+            "title": if i_title.is_some() { get(i_title) } else { String::new() },
+            "body": body,
+            "date": if i_date.is_some() { get(i_date) } else { String::new() },
+            "author": if i_author.is_some() { get(i_author) } else { String::new() },
+            "helpful": if i_helpful.is_some() { get(i_helpful).parse::<u32>().ok() } else { None }
+        }));
+    }
+    if items.is_empty() {
+        return Err("未解析到任何有效评论行".to_string());
+    }
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let dir = d.join("ai_packs").join(format!("{}_{}", asin, today));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let n = items.len();
+    let reviews = serde_json::json!({
+        "source": "xlsx",
+        "imported_from": p.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+        "imported_at": amazon::now_iso(),
+        "count": n,
+        "items": items
+    });
+    std::fs::write(dir.join("reviews.json"), serde_json::to_string_pretty(&reviews).unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    // 同步更新 meta.json 的 reviews_source
+    let meta_path = dir.join("meta.json");
+    if let Ok(txt) = std::fs::read_to_string(&meta_path) {
+        if let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(&txt) {
+            meta["reviews_source"] = serde_json::json!("xlsx");
+            let _ = std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap_or_default());
+        }
+    }
+    Ok(n)
+}
+
+fn split_csv_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_q = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            if in_q && chars.peek() == Some(&'"') {
+                cur.push('"');
+                chars.next();
+            } else {
+                in_q = !in_q;
+            }
+        } else if c == ',' && !in_q {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
 }
 
 pub fn get_ai_result(d: &Path, asin: &str) -> Option<serde_json::Value> {

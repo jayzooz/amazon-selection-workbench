@@ -75,6 +75,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
             total_categories: 0,
             pages_ok: 0,
             pages_failed: 0,
+            pages_empty: 0,
             items_total: 0,
             unique_asins: 0,
             price_missing: 0,
@@ -83,6 +84,8 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
             message: "已有抓取任务在运行".to_string(),
         };
     }
+    st.paused.store(false, Ordering::SeqCst);
+    st.cancel.store(false, Ordering::SeqCst);
     let started = Instant::now();
     let started_at = amazon::now_iso();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -128,6 +131,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     {
         let mut cs = st.crawl.lock().unwrap();
         cs.running = true;
+        cs.paused = false;
         cs.done = 0;
         cs.total = total;
         cs.current = String::new();
@@ -150,12 +154,43 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     let mut done = 0usize;
     let mut pages_ok = 0usize;
     let mut pages_failed = 0usize;
+    let mut pages_empty = 0usize;
     let mut failures: Vec<CrawlFailure> = Vec::new();
     let mut aborted = false;
     let mut abort_msg = String::new();
 
     'outer: for c in &cats {
         for (kind, kind_zh) in [("bestsellers", "热销榜"), ("new-releases", "新品榜")] {
+            // 取消检查
+            if st.cancel.load(Ordering::SeqCst) {
+                aborted = true;
+                abort_msg = "用户取消抓取（已完成部分已保存）".to_string();
+                break 'outer;
+            }
+            // 暂停等待（每 0.3s 检查一次恢复或取消）
+            if st.paused.load(Ordering::SeqCst) {
+                {
+                    let mut cs = st.crawl.lock().unwrap();
+                    cs.paused = true;
+                    cs.message = "已暂停".to_string();
+                }
+                emit(&app, "paused", done, total, "", "已暂停，点「继续」恢复", None, None);
+                st.log_line("crawl.log", "=== paused ===");
+                while st.paused.load(Ordering::SeqCst) && !st.cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+                {
+                    let mut cs = st.crawl.lock().unwrap();
+                    cs.paused = false;
+                }
+                if st.cancel.load(Ordering::SeqCst) {
+                    aborted = true;
+                    abort_msg = "用户取消抓取（已完成部分已保存）".to_string();
+                    break 'outer;
+                }
+                st.log_line("crawl.log", "=== resumed ===");
+                emit(&app, "resumed", done, total, "", "已继续抓取", None, None);
+            }
             let current = format!("{} · {}", c.zh, kind_zh);
             emit(
                 &app,
@@ -206,28 +241,47 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                 Err((msg, att)) => {
                     lst.attempts = att;
                     lst.error = Some(msg.clone());
-                    pages_failed += 1;
-                    failures.push(CrawlFailure {
-                        slug: c.slug.clone(),
-                        zh: c.zh.clone(),
-                        list: kind.to_string(),
-                        attempts: att,
-                        error: msg.clone(),
-                    });
-                    st.log_line(
-                        "crawl.log",
-                        &format!("FAIL {} {} attempts={} err={}", c.slug, kind, att, msg),
-                    );
-                    emit(
-                        &app,
-                        "log",
-                        done + 1,
-                        total,
-                        &current,
-                        &format!("失败：{}（{}）", current, msg),
-                        Some(false),
-                        None,
-                    );
+                    if msg.starts_with("空榜单:") {
+                        lst.status = "empty".to_string();
+                        pages_empty += 1;
+                        st.log_line(
+                            "crawl.log",
+                            &format!("EMPTY {} {} attempts={} err={}", c.slug, kind, att, msg),
+                        );
+                        emit(
+                            &app,
+                            "log",
+                            done + 1,
+                            total,
+                            &current,
+                            &format!("空榜单：{}（页面正常但无商品）", current),
+                            Some(true),
+                            None,
+                        );
+                    } else {
+                        pages_failed += 1;
+                        failures.push(CrawlFailure {
+                            slug: c.slug.clone(),
+                            zh: c.zh.clone(),
+                            list: kind.to_string(),
+                            attempts: att,
+                            error: msg.clone(),
+                        });
+                        st.log_line(
+                            "crawl.log",
+                            &format!("FAIL {} {} attempts={} err={}", c.slug, kind, att, msg),
+                        );
+                        emit(
+                            &app,
+                            "log",
+                            done + 1,
+                            total,
+                            &current,
+                            &format!("失败：{}（{}）", current, msg),
+                            Some(false),
+                            None,
+                        );
+                    }
                 }
             }
             apply_group(&mut snap, kind, c, &lst, new_items);
@@ -269,6 +323,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
         total_categories: cats.len(),
         pages_ok,
         pages_failed,
+        pages_empty,
         items_total,
         unique_asins,
         price_missing,
@@ -279,6 +334,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     {
         let mut cs = st.crawl.lock().unwrap();
         cs.running = false;
+        cs.paused = false;
         cs.done = done;
         cs.total = total;
         cs.current = String::new();
@@ -290,8 +346,8 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     st.log_line(
         "crawl.log",
         &format!(
-            "=== done ok={} failed={} items={} unique={} price_missing={} duration={}s msg={} ===",
-            pages_ok, pages_failed, items_total, unique_asins, price_missing, duration_secs, msg
+            "=== done ok={} failed={} empty={} items={} unique={} price_missing={} duration={}s msg={} ===",
+            pages_ok, pages_failed, pages_empty, items_total, unique_asins, price_missing, duration_secs, msg
         ),
     );
     emit(&app, "done", done, total, "", &msg, Some(!aborted), Some(summary.clone()));
@@ -301,3 +357,99 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
 
 
 
+
+/// 只重抓上一次汇总中「失败」的页（不含空榜单），合并进当天快照。返回重抓页数。
+pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
+    let ddir = st.data_dir();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut snap = match store::load_snapshot(&ddir, &today) {
+        Some(s) => s,
+        None => return 0,
+    };
+    let cats = store::load_cat_cache(&ddir);
+    if cats.is_empty() {
+        return 0;
+    }
+    let failures = st
+        .crawl
+        .lock()
+        .unwrap()
+        .summary
+        .as_ref()
+        .map(|s| s.failures.clone())
+        .unwrap_or_default();
+    if failures.is_empty() {
+        return 0;
+    }
+    st.crawling.store(true, Ordering::SeqCst);
+    st.paused.store(false, Ordering::SeqCst);
+    st.cancel.store(false, Ordering::SeqCst);
+    st.log_line("crawl.log", &format!("=== retry_failed {} pages ===", failures.len()));
+    let total = failures.len();
+    let mut done = 0usize;
+    let mut ok = 0usize;
+    let mut fail = 0usize;
+    for f in &failures {
+            if st.cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            let cat = match cats.iter().find(|c| c.slug == f.slug) {
+                Some(c) => c.clone(),
+                None => continue,
+            };
+            let current = format!("{} · {}", cat.zh, f.list);
+            emit(&app, "progress", done, total, &current, &format!("重试 {}", current), None, None);
+            let lf = amazon::fetch_list_with_retry(&st.client, &f.list, &cat, 3).await;
+            match lf {
+                Ok(lf) => {
+                    ok += 1;
+                    let lst = ListStatus {
+                        status: "ok".to_string(),
+                        count: lf.items.len(),
+                        attempts: lf.attempts,
+                        error: None,
+                        fetched_at: Some(amazon::now_iso()),
+                    };
+                    apply_group(&mut snap, &f.list, &cat, &lst, lf.items);
+                    st.log_line("crawl.log", &format!("RETRY OK {} {} count={}", f.slug, f.list, lst.count));
+                    emit(&app, "log", done + 1, total, &current, &format!("重试成功：{}", current), Some(true), None);
+                }
+                Err((msg, att)) => {
+                    fail += 1;
+                    let status = if msg.starts_with("空榜单:") { "empty" } else { "failed" };
+                    let lst = ListStatus {
+                        status: status.to_string(),
+                        count: 0,
+                        attempts: att,
+                        error: Some(msg.clone()),
+                        fetched_at: Some(amazon::now_iso()),
+                    };
+                    apply_group(&mut snap, &f.list, &cat, &lst, vec![]);
+                    st.log_line("crawl.log", &format!("RETRY FAIL {} {} err={}", f.slug, f.list, msg));
+                    emit(&app, "log", done + 1, total, &current, &format!("重试失败：{}（{}）", current, msg), Some(false), None);
+                }
+            }
+            done += 1;
+            snap.generated_at = amazon::now_iso();
+        let _ = store::save_snapshot(&ddir, &snap);
+    }
+    let summary_msg = format!("重试完成：成功 {} 页 / 仍失败 {} 页", ok, fail);
+    st.log_line("crawl.log", &format!("=== retry done ok={} fail={} ===", ok, fail));
+    {
+        let mut cs = st.crawl.lock().unwrap();
+        cs.running = false;
+        cs.paused = false;
+        cs.message = summary_msg.clone();
+        cs.done = done;
+        cs.total = total;
+        if let Some(s) = cs.summary.as_mut() {
+            s.pages_ok += ok;
+            s.pages_failed = fail;
+            s.message = summary_msg.clone();
+        }
+    }
+    st.save_crawl_status();
+    emit(&app, "done", done, total, "", &summary_msg, Some(fail == 0), None);
+    st.crawling.store(false, Ordering::SeqCst);
+    done
+}

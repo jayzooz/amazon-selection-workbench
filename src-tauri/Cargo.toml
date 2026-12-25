@@ -1,6 +1,6 @@
 [package]
 name = "amazon-selection-workbench"
-version = "0.2.0"
+version = "0.3.0"
 description = "Amazon 选品工作台（桌面版）"
 authors = ["PUTAOLI"]
 edition = "2021"
@@ -20,6 +20,7 @@ reqwest = { version = "0.12", default-features = false, features = ["gzip", "rus
 tokio = { version = "1", features = ["time", "sync", "macros"] }
 chrono = { version = "0.4", features = ["serde"] }
 url = "2"
+calamine = "0.41.0"
 
 [profile.release]
 codegen-units = 1

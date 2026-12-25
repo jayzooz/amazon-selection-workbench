@@ -88,6 +88,9 @@
       '<div id="crMsg">准备中...</div>' +
       '<div class="progress" style="margin:10px 0 6px"><i id="crBar" style="width:0%"></i></div>' +
       '<div class="row" style="justify-content:space-between"><span class="muted" id="crCount">0 / 0</span><span class="muted" id="crPct">0%</span></div>' +
+      '<div class="row" id="crCtl" style="gap:8px;margin:10px 0"><button class="btn small" id="crPause" onclick="App.crawlPause()">暂停</button>' +
+      '<button class="btn small" id="crCancel" onclick="App.crawlCancel()">取消</button>' +
+      '<button class="btn small ghost" id="crRetry" style="display:none" onclick="App.crawlRetry()">重试失败页</button></div>' +
       '<div class="log-box" id="crLog"></div>', [], true);
     return App._crawlModal;
   }
@@ -111,11 +114,37 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  App.crawlPause = async function () {
+    try { await App.invoke('pause_crawl'); } catch (e) { UI.toast(String(e), 'error'); }
+  };
+  App.crawlResume = async function () {
+    try { await App.invoke('resume_crawl'); } catch (e) { UI.toast(String(e), 'error'); }
+  };
+  App.crawlCancel = async function () {
+    try { await App.invoke('cancel_crawl'); } catch (e) { UI.toast(String(e), 'error'); }
+  };
+  App.crawlRetry = async function () {
+    try { await App.invoke('retry_failed'); } catch (e) { UI.toast(String(e), 'error'); }
+  };
+  function setCtlState(mode) {
+    const pause = document.getElementById('crPause');
+    const cancel = document.getElementById('crCancel');
+    if (pause) {
+      if (mode === 'running') { pause.textContent = '暂停'; pause.onclick = App.crawlPause; pause.disabled = false; }
+      else if (mode === 'paused') { pause.textContent = '继续'; pause.onclick = App.crawlResume; pause.disabled = false; }
+      else { pause.disabled = true; }
+    }
+    if (cancel) cancel.disabled = (mode === 'done');
+  }
+
   App.onCrawl = function (p) {
     if (!p) return;
     ensureCrawlModal();
     if (p.kind === 'start') {
       App.setStatus('正在抓取数据...', 'busy');
+      const retry = document.getElementById('crRetry');
+      if (retry) retry.style.display = 'none';
+      setCtlState('running');
       const msg = document.getElementById('crMsg');
       if (msg) msg.textContent = p.message || '开始抓取';
       const log = document.getElementById('crLog');
@@ -127,13 +156,26 @@
       setCrawlProgress(p.done, p.total);
     } else if (p.kind === 'log') {
       addCrawlLog(p.message || '');
+    } else if (p.kind === 'paused') {
+      setCtlState('paused');
+      const msg = document.getElementById('crMsg');
+      if (msg) msg.textContent = p.message || '已暂停';
+      addCrawlLog(p.message || '已暂停');
+    } else if (p.kind === 'resumed') {
+      setCtlState('running');
+      const msg = document.getElementById('crMsg');
+      if (msg) msg.textContent = p.message || '已继续抓取';
+      addCrawlLog(p.message || '已继续');
     } else if (p.kind === 'done') {
       const s = p.summary;
       const failed = s ? s.pages_failed : 0;
       App.setStatus('就绪', 'ok');
+      setCtlState('done');
+      const retry = document.getElementById('crRetry');
+      if (retry) retry.style.display = failed > 0 ? '' : 'none';
       setCrawlProgress(s && s.aborted ? p.done : (p.total || 1), p.total || 1);
       const msg = document.getElementById('crMsg');
-      const extra = s ? ('成功 ' + s.pages_ok + ' 页 / 失败 ' + s.pages_failed + ' 页 · 去重商品 ' + s.unique_asins + ' 个 · 缺价 ' + s.price_missing + ' 个 · 用时 ' + s.duration_secs + ' 秒') : '';
+      const extra = s ? ('成功 ' + s.pages_ok + ' 页 / 失败 ' + s.pages_failed + ' 页 / 空榜单 ' + (s.pages_empty || 0) + ' 页 · 去重商品 ' + s.unique_asins + ' 个 · 缺价 ' + s.price_missing + ' 个 · 用时 ' + s.duration_secs + ' 秒') : '';
       if (msg) msg.textContent = (p.message || '抓取完成') + (extra ? ('（' + extra + '）') : '');
       addCrawlLog((p.message || '完成') + (extra ? (' | ' + extra) : ''));
       const m = App._crawlModal;

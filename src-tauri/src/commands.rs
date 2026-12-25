@@ -202,6 +202,46 @@ pub fn start_crawl(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<()
     Ok(())
 }
 
+#[tauri::command]
+pub fn pause_crawl(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if !state.crawling.load(Ordering::SeqCst) {
+        return Err("当前没有抓取任务".to_string());
+    }
+    state.paused.store(true, Ordering::SeqCst);
+    state.log_line("crawl.log", "pause requested");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resume_crawl(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.paused.store(false, Ordering::SeqCst);
+    state.log_line("crawl.log", "resume requested");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_crawl(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if !state.crawling.load(Ordering::SeqCst) {
+        return Err("当前没有抓取任务".to_string());
+    }
+    state.cancel.store(true, Ordering::SeqCst);
+    state.paused.store(false, Ordering::SeqCst);
+    state.log_line("crawl.log", "cancel requested");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn retry_failed(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if state.crawling.load(Ordering::SeqCst) {
+        return Err("正在抓取中，请稍候".to_string());
+    }
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        crawler::run_retry_failed(app, st).await;
+    });
+    Ok(())
+}
+
 
 fn detail_is_fresh(d: &ProductDetail) -> bool {
     let s: String = d.fetched_at.chars().take(10).collect();
@@ -377,22 +417,59 @@ pub fn get_logs(state: State<'_, Arc<AppState>>, kind: String) -> Vec<String> {
     lines[start..].to_vec()
 }
 
-fn build_updater(
-    app: &AppHandle,
-    endpoint: Option<String>,
-) -> Result<tauri_plugin_updater::Updater, String> {
-    let ep = endpoint.unwrap_or_default();
-    let ep = ep.trim().to_string();
-    if ep.is_empty() {
-        app.updater().map_err(|e| e.to_string())
-    } else {
-        let url = url::Url::parse(&ep).map_err(|e| format!("更新源地址无效: {}", e))?;
-        app.updater_builder()
-            .endpoints(vec![url])
-            .map_err(|e| e.to_string())?
-            .build()
-            .map_err(|e| e.to_string())
+/// 候选更新源：设置里可用分号分隔多个镜像；默认源总在末尾兜底。
+fn candidate_endpoints(endpoint: Option<String>) -> Vec<url::Url> {
+    let mut urls: Vec<url::Url> = Vec::new();
+    for part in endpoint.unwrap_or_default().split(';') {
+        let s = part.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if let Ok(u) = url::Url::parse(s) {
+            if !urls.contains(&u) {
+                urls.push(u);
+            }
+        }
     }
+    if let Ok(def) = url::Url::parse(DEFAULT_ENDPOINT) {
+        if !urls.contains(&def) {
+            urls.push(def);
+        }
+    }
+    urls
+}
+
+/// 逐源重试检查更新（每源 2 次、间隔 1.5s），任一成功即返回。
+async fn check_with_retry(
+    app: &AppHandle,
+    endpoints: &[url::Url],
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let mut last = String::new();
+    for url in endpoints {
+        let updater = match app
+            .updater_builder()
+            .endpoints(vec![url.clone()])
+            .and_then(|b| b.build())
+        {
+            Ok(u) => u,
+            Err(e) => {
+                last = e.to_string();
+                continue;
+            }
+        };
+        for attempt in 0..2 {
+            match updater.check().await {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    last = e.to_string();
+                    if attempt == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    }
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 #[tauri::command]
@@ -401,8 +478,9 @@ pub async fn check_update(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<UpdateInfo>, String> {
     let endpoint = state.settings.lock().unwrap().update_endpoint.clone();
-    let updater = build_updater(&app, endpoint)?;
-    match updater.check().await {
+    let urls = candidate_endpoints(endpoint);
+    let res = check_with_retry(&app, &urls).await;
+    match res {
         Ok(Some(u)) => {
             state.log_line(
                 "update.log",
@@ -420,8 +498,12 @@ pub async fn check_update(
             Ok(None)
         }
         Err(e) => {
-            state.log_line("update.log", &format!("check failed: {}", e));
-            Err(format!("检查更新失败: {}", e))
+            state.log_line("update.log", &format!("check failed ({} sources): {}", urls.len(), e));
+            Err(format!(
+                "直连 GitHub 检查更新失败（已重试 {} 个源）。若网络不稳，可在「设置」里填写镜像源（多个用分号分隔）后重试。详情：{}",
+                urls.len(),
+                e
+            ))
         }
     }
 }
@@ -432,11 +514,10 @@ pub async fn install_update(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let endpoint = state.settings.lock().unwrap().update_endpoint.clone();
-    let updater = build_updater(&app, endpoint)?;
-    let update = match updater.check().await {
-        Ok(Some(u)) => u,
-        Ok(None) => return Err("当前已是最新版本".to_string()),
-        Err(e) => return Err(format!("检查更新失败: {}", e)),
+    let urls = candidate_endpoints(endpoint);
+    let update = match check_with_retry(&app, &urls).await? {
+        Some(u) => u,
+        None => return Err("当前已是最新版本".to_string()),
     };
     let version = update.version.clone();
     state.log_line("update.log", &format!("downloading update {}", version));

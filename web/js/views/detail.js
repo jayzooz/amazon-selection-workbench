@@ -71,7 +71,8 @@
       '<button class="btn" onclick="App.openUrl(\'' + UI.esc(it.link) + '\')">在浏览器打开</button>' +
       '<button class="btn" onclick="App.copyText(\'' + UI.esc(it.link) + '\')">复制链接</button>' +
       '<button class="btn ghost" onclick="App.go(\'detail\',{asin:\'' + UI.esc(it.asin) + '\',force:true})">重新抓取详情</button>' +
-      '<button class="btn" onclick="Views.detail.exportPack(\'' + UI.esc(it.asin) + '\')">导出 AI 分析包</button></div>';
+      '<button class="btn" onclick="Views.detail.exportPack(\'' + UI.esc(it.asin) + '\')">导出 AI 分析包</button>' +
+      '<button class="btn ghost" onclick="Views.detail.importReviews(\'' + UI.esc(it.asin) + '\')">导入评论(xlsx)</button></div>';
     h += '<div class="kv">';
     h += '<div class="k">ASIN</div><div>' + UI.esc(it.asin) + '</div>';
     h += '<div class="k">品牌</div><div>' + (brand ? UI.esc(brand) : '<span class="unknown">未知</span>') + '</div>';
@@ -145,6 +146,18 @@
         '<button class="btn" onclick="App.openPath(' + UI.esc(JSON.stringify(r.dir)) + ')">打开文件夹</button></div>', [{text:'关闭',cls:'primary'}]);
     } catch (e) {
       UI.toast('导出失败：' + String(e), 'error');
+    }
+  };
+
+  V.detail.importReviews = async function (asin) {
+    try {
+      const path = await window.App.invoke('pick_reviews_file');
+      if (!path) return;
+      const n = await window.App.invoke('import_reviews', { asin: asin, path: path });
+      UI.toast('已导入 ' + n + ' 条真实评论，重新导出分析包即可带上', 'ok');
+      V.detail.exportPack(asin);
+    } catch (e) {
+      UI.toast('导入评论失败：' + String(e), 'error');
     }
   };
 

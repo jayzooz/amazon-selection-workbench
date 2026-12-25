@@ -21,8 +21,8 @@
         '<div class="hint">默认 ' + UI.esc(info.default_data_dir) + '（%APPDATA% 下应用目录）。快照、详情缓存、选品池、导出与报告都存放在该目录的 data 子目录中；改目录不会搬迁已有数据。</div>' +
         '<label>潜力分达标阈值</label><div class="row"><input type="number" id="stThreshold" min="0" max="100" step="1" style="width:90px" value="' + s.threshold + '"><span class="muted">分（0-100，默认 70）</span></div>' +
         '<div class="hint">看板「达标商品数」与报告中的达标判断使用该阈值；同时用于选品池「仅达标」筛选。</div>' +
-        '<label>更新源地址（可留空）</label><input type="text" id="stEndpoint" value="' + UI.esc(s.update_endpoint || '') + '" placeholder="' + UI.esc(info.default_endpoint) + '">' +
-        '<div class="hint">留空使用默认 GitHub Releases 地址。GitHub 访问不畅时可填镜像地址（需提供相同格式的 latest.json 与安装包）。</div>' +
+        '<label>更新源地址（可留空；多个镜像用分号 ; 分隔，默认源自动兜底）</label><input type="text" id="stEndpoint" value="' + UI.esc(s.update_endpoint || '') + '" placeholder="' + UI.esc(info.default_endpoint) + '">' +
+        '<div class="hint">留空或直连 GitHub 失败会自动重试 2 次。访问不畅时可填镜像地址（多个用 ; 分隔、需提供相同格式的 latest.json 与安装包），默认源始终兜底。</div>' +
         '</div><div class="row" style="margin-top:16px"><button class="btn primary" onclick="Views.settings.save()">保存设置</button>' +
         '<span class="muted" style="font-size:12px">安装目录：' + UI.esc(info.base_dir) + '</span></div></div>' +
 

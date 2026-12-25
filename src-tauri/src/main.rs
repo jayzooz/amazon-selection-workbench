@@ -103,6 +103,10 @@ fn main() {
             commands::get_item,
             commands::get_crawl_status,
             commands::start_crawl,
+            commands::pause_crawl,
+            commands::resume_crawl,
+            commands::cancel_crawl,
+            commands::retry_failed,
             commands::get_watchlist,
             commands::watch_add,
             commands::watch_update,
@@ -119,7 +123,9 @@ fn main() {
             commands_v02::get_subnode_data,
             commands_v02::fetch_subnode,
             commands_v02::export_ai_pack,
-            commands_v02::get_ai_result
+            commands_v02::get_ai_result,
+            commands_v02::import_reviews,
+            commands_v02::pick_reviews_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -58,6 +58,8 @@ pub struct AppState {
     pub base: PathBuf,
     pub settings: Mutex<Settings>,
     pub crawling: AtomicBool,
+    pub paused: AtomicBool,
+    pub cancel: AtomicBool,
     pub crawl: Mutex<CrawlStatus>,
     pub client: reqwest::Client,
 }
@@ -83,6 +85,8 @@ impl AppState {
             base,
             settings: Mutex::new(settings),
             crawling: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
             crawl: Mutex::new(crawl),
             client,
         }

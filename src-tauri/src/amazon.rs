@@ -21,6 +21,8 @@ pub enum FetchError {
     Http(String),
     Parse(String),
     Network(String),
+    /// 页面 200 正常返回、但没有任何商品卡片（Amazon 该榜单为空）
+    Empty(String),
 }
 
 impl FetchError {
@@ -30,6 +32,7 @@ impl FetchError {
             FetchError::Http(s) => format!("HTTP 错误: {}", s),
             FetchError::Parse(s) => format!("解析失败: {}", s),
             FetchError::Network(s) => format!("网络错误: {}", s),
+            FetchError::Empty(s) => format!("空榜单: {}", s),
         }
     }
     pub fn is_transient(&self) -> bool {
@@ -37,6 +40,9 @@ impl FetchError {
             self,
             FetchError::Captcha(_) | FetchError::Network(_) | FetchError::Http(_)
         )
+    }
+    pub fn is_empty(&self) -> bool {
+        matches!(self, FetchError::Empty(_))
     }
 }
 
@@ -498,7 +504,8 @@ pub async fn fetch_list_with_retry(
                 }));
                 let items = parsed.unwrap_or_else(|_| Vec::new());
                 if items.is_empty() {
-                    Err(FetchError::Parse("页面未解析到商品（空榜单或页面改版）".into()))
+                    // fetch_html 已排除验证码/过短页面：能走到这里是 200 正常页但 0 张卡片
+                    Err(FetchError::Empty("页面正常但无商品卡片".into()))
                 } else {
                     Ok(items)
                 }
@@ -512,6 +519,10 @@ pub async fn fetch_list_with_retry(
             }
             Err(e) => {
                 last_err = e.msg();
+                if e.is_empty() {
+                    // 空榜单是确定性的，无需重试
+                    break;
+                }
                 if attempt + 1 < retries {
                     if e.is_transient() {
                         sleep_rand(10.0, 10.0).await;

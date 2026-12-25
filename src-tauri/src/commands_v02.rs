@@ -108,3 +108,25 @@ pub fn get_ai_result(
 ) -> Result<Option<serde_json::Value>, String> {
     Ok(v02::get_ai_result(&state.data_dir(), &asin))
 }
+
+#[tauri::command]
+pub fn import_reviews(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+    path: String,
+) -> Result<usize, String> {
+    let n = v02::import_reviews(&state.data_dir(), &asin, &path)?;
+    state.log_line("app.log", &format!("reviews imported: {} ({} rows)", asin, n));
+    Ok(n)
+}
+
+#[tauri::command]
+pub fn pick_reviews_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("评论表格 (xlsx/xls/csv)", &["xlsx", "xls", "csv"])
+        .blocking_pick_file();
+    Ok(picked.map(|p| p.to_string()))
+}

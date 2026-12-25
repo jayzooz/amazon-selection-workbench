@@ -5,14 +5,21 @@
     cats: [], slug: null, tab: 'bestsellers', data: null,
     filters: { pmin: '', pmax: '', rmin: '', rmax: '', nmin: '', nmax: '', onlyNew: false },
     sort: { key: 'rank', dir: 1 },
-    nodes: {}, expanded: {}, subNode: null, subHeader: ''
+    nodes: {}, expanded: {}, subNode: null, subHeader: '', subRoot: '', subName: '', subLevel: 1
   };
+  const MAX_LEVEL = 3;
 
-  function dotClass(c) {
-    const ok = c.best.status === 'ok' || c.new_rel.status === 'ok';
-    if (ok && c.best.status === 'ok' && c.new_rel.status === 'ok') return 'ok';
-    if (ok) return 'part';
-    if (c.best.status === 'pending' && c.new_rel.status === 'pending') return 'pending';
+  function catDot(c) {
+    const b = c.best.status, n = c.new_rel.status;
+    if (b === 'ok' || n === 'ok') return (b === 'ok' && n === 'ok') ? 'ok' : 'part';
+    if (b === 'empty' && n === 'empty') return 'empty';
+    if (b === 'pending' && n === 'pending') return 'pending';
+    return 'fail';
+  }
+  function subDot(s) {
+    if (s === 'ok') return 'ok';
+    if (s === 'empty') return 'empty';
+    if (s === 'pending') return 'pending';
     return 'fail';
   }
 
@@ -23,38 +30,72 @@
         const pref = S.cats.find(c => c.best.status === 'ok') || S.cats[0];
         S.slug = window.App.state.categorySlug || pref.slug;
       }
-      el.innerHTML = '<div class="page-head"><div class="page-title">类目榜</div><div class="page-desc">全部 ' + S.cats.length + ' 个 Amazon 美国站一级类目 · Best Sellers / New Releases Top30</div></div>' +
+      el.innerHTML = '<div class="page-head"><div class="page-title">类目榜</div>' +
+        '<div class="page-desc">全部 ' + S.cats.length + ' 个 Amazon 美国站一级类目 · 可逐级展开子类目（最多 3 层）</div>' +
+        '<div class="row" style="margin-left:auto;gap:8px">' +
+        '<button class="btn small" onclick="App.startCrawl()">一键全量抓取（80 页）</button></div></div>' +
         '<div class="cat-layout"><div class="card cat-list" id="catList"></div><div id="catRight" style="min-width:0"></div></div>';
       renderList();
       await loadCat();
     }
   };
 
+  function keyOf(root, parent) { return parent ? ('n:' + parent) : ('r:' + root); }
+
   function renderList() {
     const box = document.getElementById('catList');
     if (!box) return;
-    box.innerHTML = S.cats.map(c => {
-      const exp = !!S.expanded[c.slug];
-      let h = '<div class="cat-item ' + (c.slug === S.slug && !S.subNode ? 'active' : '') + '">' +
-        '<button class="btn small ghost" style="padding:0 4px;font-size:11px" onclick="Views.categories.toggleTree(\'' + UI.esc(c.slug) + '\')" title="展开/加载子类目">' + (exp ? '▾' : '▸') + '</button>' +
-        '<span class="row" style="flex:1;min-width:0;cursor:pointer" onclick="Views.categories.select(\'' + UI.esc(c.slug) + '\')">' +
-        '<span class="dot ' + dotClass(c) + '"></span><span class="zh" title="' + UI.esc(c.name) + '">' + UI.esc(c.zh) + '</span>' +
-        '<span style="font-size:11px;opacity:.7">' + (c.best.count || 0) + '/' + (c.new_rel.count || 0) + '</span></span></div>';
-      if (exp) {
-        const subs = S.nodes[c.slug] || [];
-        if (!subs.length) {
-          h += '<div class="muted" style="font-size:11px;padding:3px 10px 3px 26px">加载中或无子类目…</div>';
-        } else {
-          subs.forEach(function (n) {
-            h += '<div class="cat-item ' + (S.subNode === n.node ? 'active' : '') + '" style="padding-left:24px;cursor:pointer" onclick="Views.categories.selectSub(\'' + UI.esc(n.node) + '\',\'' + UI.esc(n.root) + '\',\'' + UI.esc(n.name).replace(/'/g, "\\'") + '\')">' +
-              '<span class="dot ' + (n.status === 'ok' ? 'ok' : n.status === 'empty' ? 'fail' : 'pending') + '"></span>' +
-              '<span class="zh" title="' + UI.esc(n.name) + '">' + UI.esc(n.name) + '</span>' +
-              '<span style="font-size:11px;opacity:.7">' + (n.best_count || 0) + '/' + (n.new_count || 0) + '</span></div>';
-          });
-        }
-      }
-      return h;
-    }).join('');
+    let html = '';
+    S.cats.forEach(function (c) {
+      const key = keyOf(c.slug, '');
+      html += renderRow({
+        key: key, root: c.slug, parent: '', level: 0,
+        label: c.zh, title: c.name, dot: catDot(c),
+        count: (c.best.count || 0) + '/' + (c.new_rel.count || 0),
+        active: (c.slug === S.slug && !S.subNode),
+        sel: "Views.categories.select('" + UI.esc(c.slug) + "')",
+        exp: "Views.categories.toggleNode('" + UI.esc(key) + "','" + UI.esc(c.slug) + "','','1')"
+      });
+      html += renderChildren(key, c.slug, '', 1);
+    });
+    box.innerHTML = html;
+  }
+
+  function renderChildren(key, root, parent, level) {
+    let h = '';
+    if (!S.expanded[key] || level > MAX_LEVEL) return h;
+    const subs = S.nodes[key] || [];
+    if (!subs.length) {
+      return '<div class="muted" style="font-size:11px;padding:3px 10px 3px ' + (12 + level * 14) + 'px">加载中或无子类目…</div>';
+    }
+    subs.forEach(function (n) {
+      const ckey = keyOf(n.root || root, n.node);
+      const canExpand = level < MAX_LEVEL;
+      const sel = "Views.categories.selectSub('" + UI.esc(n.node) + "','" + UI.esc(n.root || root) + "','" +
+        UI.esc(n.name).replace(/'/g, "\\'") + "','" + level + "')";
+      h += renderRow({
+        key: ckey, root: n.root || root, parent: n.node, level: level,
+        label: n.name, title: n.name, dot: subDot(n.status),
+        count: (n.best_count || 0) + '/' + (n.new_count || 0),
+        active: (S.subNode === n.node),
+        sel: sel,
+        exp: canExpand ? ("Views.categories.toggleNode('" + UI.esc(ckey) + "','" + UI.esc(n.root || root) + "','" + UI.esc(n.node) + "','" + (level + 1) + "')") : null
+      });
+      h += renderChildren(ckey, n.root || root, n.node, level + 1);
+    });
+    return h;
+  }
+
+  function renderRow(o) {
+    const pad = 4 + o.level * 14;
+    const expBtn = o.exp
+      ? '<button class="btn small ghost" style="padding:0 4px;font-size:11px" onclick="event.stopPropagation();' + o.exp + '" title="展开/加载下一级">' + (S.expanded[o.key] ? '▾' : '▸') + '</button>'
+      : '<span style="width:14px;display:inline-block"></span>';
+    return '<div class="cat-item ' + (o.active ? 'active' : '') + '" style="padding-left:' + pad + 'px">' +
+      expBtn +
+      '<span class="row" style="flex:1;min-width:0;cursor:pointer" onclick="' + o.sel + '">' +
+      '<span class="dot ' + o.dot + '"></span><span class="zh" title="' + UI.esc(o.title || o.label) + '">' + UI.esc(o.label) + '</span>' +
+      '<span style="font-size:11px;opacity:.7">' + o.count + '</span></span></div>';
   }
 
   V.categories.select = async function (slug) {
@@ -66,27 +107,28 @@
     await loadCat();
   };
 
-  V.categories.toggleTree = async function (slug) {
-    S.expanded[slug] = !S.expanded[slug];
+  V.categories.toggleNode = async function (key, root, parent, level) {
+    S.expanded[key] = !S.expanded[key];
     renderList();
-    if (S.expanded[slug] && !S.nodes[slug]) {
-      S.nodes[slug] = [];
+    if (S.expanded[key] && !S.nodes[key]) {
+      S.nodes[key] = [];
       renderList();
       try {
-        S.nodes[slug] = await window.App.invoke('fetch_subtree', { root: slug, parent: '', level: 1 });
+        S.nodes[key] = await window.App.invoke('fetch_subtree', { root: root, parent: parent, level: Number(level) });
       } catch (e) {
-        S.nodes[slug] = [];
+        S.nodes[key] = [];
         UI.toast('加载子类目失败：' + String(e), 'error');
       }
       renderList();
     }
   };
 
-  V.categories.selectSub = async function (node, root, name) {
+  V.categories.selectSub = async function (node, root, name, level) {
     S.subNode = node;
     S.subHeader = name + '（' + node + '）';
     S.subRoot = root;
     S.subName = name;
+    S.subLevel = Number(level || 1);
     renderList();
     const right = document.getElementById('catRight');
     if (!right) return;
@@ -112,10 +154,18 @@
     try {
       S.data = await window.App.invoke('fetch_subnode', { root: S.subRoot, node: S.subNode, name: S.subName });
       renderRight();
-      if (S.nodes[S.slug]) {
-        const n = S.nodes[S.slug].find(x => x.node === S.subNode);
-        if (n) { n.status = 'ok'; n.best_count = S.data.bestsellers.length; n.new_count = S.data.new_releases.length; renderList(); }
-      }
+      const parentKey = S.subRoot ? keyOf(S.subRoot, '') : null;
+      Object.keys(S.nodes).forEach(function (k) {
+        const arr = S.nodes[k];
+        if (!arr) return;
+        const n = arr.find(x => x.node === S.subNode);
+        if (n) {
+          n.status = (S.data.bestsellers.length || S.data.new_releases.length) ? 'ok' : 'empty';
+          n.best_count = S.data.bestsellers.length;
+          n.new_count = S.data.new_releases.length;
+        }
+      });
+      renderList();
     } catch (e) {
       right.innerHTML = '<div class="card card-pad">' + UI.empty(String(e)) + '</div>';
     }
@@ -136,9 +186,13 @@
 
   function statusPill(st, label) {
     const ok = st.status === 'ok';
-    return '<span class="status-pill ' + (ok ? 'ok' : 'fail') + '" title="' + UI.esc(st.error || '') + '">' +
-      label + '：' + (ok ? '成功 ' + st.count + ' 条' : (st.status === 'pending' ? '未抓取' : '失败')) + '</span>' +
-      (st.attempts ? '<span class="muted" style="font-size:11.5px;margin-left:4px">尝试 ' + st.attempts + ' 次</span>' : '');
+    const empty = st.status === 'empty';
+    const txt = ok ? ('成功 ' + st.count + ' 条') : (empty ? '空榜单（无商品）' : (st.status === 'pending' ? '未抓取' : '失败'));
+    const retry = (!ok && !empty && st.status === 'failed')
+      ? '<button class="btn small ghost" style="margin-left:6px" onclick="App.crawlRetry()">重试</button>' : '';
+    return '<span class="status-pill ' + (ok ? 'ok' : empty ? 'empty' : 'fail') + '" title="' + UI.esc(st.error || '') + '">' +
+      label + '：' + txt + '</span>' +
+      (st.attempts ? '<span class="muted" style="font-size:11.5px;margin-left:4px">尝试 ' + st.attempts + ' 次</span>' : '') + retry;
   }
 
   function renderRight() {
