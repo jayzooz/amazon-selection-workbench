@@ -87,12 +87,12 @@ pub fn get_settings(app: AppHandle, state: State<'_, Arc<AppState>>) -> Settings
 pub fn validate_settings(s: &Settings) -> Result<(), String> {
     let t = s.crawl_time.trim();
     if t.len() != 5 || !t.contains(':') {
-        return Err("抓取时间格式应为 HH:MM，例如 08:30".to_string());
+        return Err("抓取时间格式应为 HH:MM，例如 04:00".to_string());
     }
     for (i, c) in t.chars().enumerate() {
         if i == 2 {
             if c != ':' {
-                return Err("抓取时间格式应为 HH:MM，例如 08:30".to_string());
+                return Err("抓取时间格式应为 HH:MM，例如 04:00".to_string());
             }
         } else if !c.is_ascii_digit() {
             return Err("抓取时间只能包含数字和冒号".to_string());
@@ -106,6 +106,9 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     }
     if !(0.0..=100.0).contains(&s.threshold) {
         return Err("潜力分阈值必须在 0 到 100 之间".to_string());
+    }
+    if !(3..=15).contains(&s.throttle_sec) {
+        return Err("页间节流需在 3 到 15 秒之间".to_string());
     }
     if let Some(ep) = &s.update_endpoint {
         let e = ep.trim();

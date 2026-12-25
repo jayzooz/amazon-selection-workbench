@@ -13,7 +13,9 @@
         '<div class="card card-pad" style="margin-bottom:12px"><div class="card-title" style="margin-bottom:12px">抓取与数据</div>' +
         '<div class="form-grid">' +
         '<label>每日自动抓取时间</label><input type="time" id="stTime" value="' + UI.esc(s.crawl_time) + '">' +
-        '<div class="hint">默认 08:30。软件运行时到点自动抓；若错过则在下次启动后自动补抓（今日已有快照则不重复抓）。</div>' +
+        '<div class="hint">默认 04:00（错开记忆同步/AI 分析/飞书备份）。软件运行时到点自动抓；若错过则在下次启动后自动补抓（今日已有快照则不重复抓）。全量抓取结束后会自动对失败页重试一轮（空榜单不重试）。</div>' +
+        '<label>页间节流（秒）</label><div class="row"><input type="number" id="stThrottle" min="3" max="15" step="1" style="width:90px" value="' + (s.throttle_sec || 6) + '"><span class="muted">秒（3-15，默认 6，实际每页等待 6-10 秒；连续验证码自动退避）</span></div>' +
+        '<div class="hint">增大节流可降低 Amazon 验证码拦截概率，但会延长全量抓取耗时。详情页直连偶发 HTTP 503 时商品数据仍取自快照正常展示。</div>' +
         '<label>自动抓取今日数据</label><div class="row"><label class="row" style="gap:6px"><input type="checkbox" id="stAuto" ' + (s.auto_crawl ? 'checked' : '') + '> 到点自动抓取今日数据</label></div>' +
         '<div class="hint">关闭后仍可随时点击顶部「刷新数据」手动抓取。</div>' +
         '<label>数据目录</label><div class="row"><input type="text" id="stDir" style="flex:1;min-width:320px" value="' + UI.esc(info.data_dir) + '" placeholder="' + UI.esc(info.default_data_dir) + '">' +
@@ -67,7 +69,8 @@
         data_dir: (dir && dir !== info.default_data_dir) ? dir : null,
         threshold: Number(document.getElementById('stThreshold').value),
         update_endpoint: ep ? ep : null,
-        auto_crawl: document.getElementById('stAuto').checked
+        auto_crawl: document.getElementById('stAuto').checked,
+        throttle_sec: Number(document.getElementById('stThrottle').value)
       };
       info = await App.invoke('save_settings', { settings: body });
       App.state.threshold = info.settings.threshold;

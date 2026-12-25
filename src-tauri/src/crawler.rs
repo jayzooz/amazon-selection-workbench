@@ -158,6 +158,11 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     let mut failures: Vec<CrawlFailure> = Vec::new();
     let mut aborted = false;
     let mut abort_msg = String::new();
+    let mut captcha_streak = 0u32;
+    let throttle_sec = {
+        let s = st.settings.lock().unwrap();
+        s.throttle_sec.clamp(3, 15)
+    } as f64;
 
     'outer: for c in &cats {
         for (kind, kind_zh) in [("bestsellers", "热销榜"), ("new-releases", "新品榜")] {
@@ -191,6 +196,15 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                 st.log_line("crawl.log", "=== resumed ===");
                 emit(&app, "resumed", done, total, "", "已继续抓取", None, None);
             }
+            // 页间节流：默认 6-10 秒/页（设置可调 3-15）；连续验证码退避 8+4×streak 上限 24 秒
+            if done > 0 {
+                let (lo, span) = if captcha_streak > 0 {
+                    ((8.0 + (captcha_streak.min(4) as f64) * 4.0).min(24.0), 6.0)
+                } else {
+                    (throttle_sec, 4.0)
+                };
+                amazon::sleep_rand(lo, span).await;
+            }
             let current = format!("{} · {}", c.zh, kind_zh);
             emit(
                 &app,
@@ -217,6 +231,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
             let mut new_items: Vec<RawItem> = Vec::new();
             match amazon::fetch_list_with_retry(&st.client, kind, c, 3).await {
                 Ok(lf) => {
+                    captcha_streak = 0;
                     let n = lf.items.len();
                     new_items = lf.items;
                     lst.status = "ok".to_string();
@@ -242,6 +257,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                     lst.attempts = att;
                     lst.error = Some(msg.clone());
                     if msg.starts_with("空榜单:") {
+                        captcha_streak = 0;
                         lst.status = "empty".to_string();
                         pages_empty += 1;
                         st.log_line(
@@ -259,6 +275,11 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                             None,
                         );
                     } else {
+                        if msg.contains("验证码") || msg.contains("3781 字节") {
+                            captcha_streak += 1;
+                        } else {
+                            captcha_streak = 0;
+                        }
                         pages_failed += 1;
                         failures.push(CrawlFailure {
                             slug: c.slug.clone(),
@@ -352,6 +373,12 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     );
     emit(&app, "done", done, total, "", &msg, Some(!aborted), Some(summary.clone()));
     st.crawling.store(false, Ordering::SeqCst);
+    // 全量抓取完成后，自动对当前失败页做一轮重试（复用 v0.3.1 remaining 收敛机制）；
+    // 空榜单 EMPTY 不在 failures 中、不会重试；仍失败的保留状态供下次手动重试。
+    if !aborted && !failures.is_empty() {
+        st.log_line("crawl.log", "=== auto retry after full crawl ===");
+        run_retry_failed(app, st).await;
+    }
     summary
 }
 
@@ -393,6 +420,10 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
     let mut ok = 0usize;
     let mut fail = 0usize;
     let mut captcha_streak = 0u32;
+    let throttle_sec = {
+        let s = st.settings.lock().unwrap();
+        s.throttle_sec.clamp(3, 15)
+    } as f64;
     for f in &failures {
         if st.cancel.load(Ordering::SeqCst) {
             break;
@@ -402,11 +433,11 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
             None => continue,
         };
         let current = format!("{} · {}", cat.zh, f.list);
-        // 节流：连续验证码时延长等待，缓解限流
+        // 节流：默认 6-10 秒（设置可调 3-15）；连续验证码退避 8+4×streak 上限 24 秒
         let (lo, span) = if captcha_streak > 0 {
-            (8.0 + (captcha_streak.min(4) as f64) * 4.0, 6.0)
+            ((8.0 + (captcha_streak.min(4) as f64) * 4.0).min(24.0), 6.0)
         } else {
-            (3.0, 3.0)
+            (throttle_sec, 4.0)
         };
         amazon::sleep_rand(lo, span).await;
         emit(&app, "progress", done, total, &current, &format!("重试 {}/{} {}", done + 1, total, current), None, None);

@@ -6,11 +6,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 fn def_time() -> String {
-    "08:30".to_string()
+    "04:00".to_string()
 }
 
 fn def_threshold() -> f64 {
     70.0
+}
+
+fn def_throttle() -> u32 {
+    6
 }
 
 fn def_true() -> bool {
@@ -29,6 +33,9 @@ pub struct Settings {
     pub update_endpoint: Option<String>,
     #[serde(default = "def_true")]
     pub auto_crawl: bool,
+    /// 页间节流下限秒数（3-15），实际等待 throttle_sec ~ throttle_sec+4 秒
+    #[serde(default = "def_throttle")]
+    pub throttle_sec: u32,
 }
 
 impl Default for Settings {
@@ -39,6 +46,7 @@ impl Default for Settings {
             threshold: def_threshold(),
             update_endpoint: None,
             auto_crawl: true,
+            throttle_sec: def_throttle(),
         }
     }
 }
