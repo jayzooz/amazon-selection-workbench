@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod amazon;
+mod c2;
 mod commands;
 mod commands_v02;
 mod crawler;
@@ -125,7 +126,10 @@ fn main() {
             commands_v02::export_ai_pack,
             commands_v02::get_ai_result,
             commands_v02::import_reviews,
-            commands_v02::pick_reviews_file
+            commands_v02::pick_reviews_file,
+            commands_v02::c2_env_check,
+            commands_v02::fetch_c2_reviews,
+            commands_v02::get_reviews
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

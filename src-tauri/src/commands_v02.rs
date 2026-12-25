@@ -130,3 +130,33 @@ pub fn pick_reviews_file(app: tauri::AppHandle) -> Result<Option<String>, String
         .blocking_pick_file();
     Ok(picked.map(|p| p.to_string()))
 }
+
+#[tauri::command]
+pub fn c2_env_check() -> serde_json::Value {
+    let (ready, hint) = crate::c2::env_check();
+    serde_json::json!({ "ready": ready, "hint": hint })
+}
+
+#[tauri::command]
+pub fn fetch_c2_reviews(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+) -> Result<serde_json::Value, String> {
+    let ddir = state.data_dir();
+    let (count, line) = crate::c2::fetch_reviews(&asin, &ddir)?;
+    state.log_line("app.log", &format!("c2 reviews fetched: {} ({})", asin, line));
+    Ok(serde_json::json!({
+        "asin": asin,
+        "count": count,
+        "source": "c2",
+        "message": line
+    }))
+}
+
+#[tauri::command]
+pub fn get_reviews(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+) -> Option<serde_json::Value> {
+    crate::c2::load_reviews(&state.data_dir(), &asin)
+}

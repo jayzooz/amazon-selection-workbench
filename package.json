@@ -1,6 +1,6 @@
 {
   "name": "amazon-selection-workbench",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "description": "Amazon 选品工作台 (Tauri 2 desktop)",
   "scripts": {

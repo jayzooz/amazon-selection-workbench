@@ -72,7 +72,8 @@
       '<button class="btn" onclick="App.copyText(\'' + UI.esc(it.link) + '\')">复制链接</button>' +
       '<button class="btn ghost" onclick="App.go(\'detail\',{asin:\'' + UI.esc(it.asin) + '\',force:true})">重新抓取详情</button>' +
       '<button class="btn" onclick="Views.detail.exportPack(\'' + UI.esc(it.asin) + '\')">导出 AI 分析包</button>' +
-      '<button class="btn ghost" onclick="Views.detail.importReviews(\'' + UI.esc(it.asin) + '\')">导入评论(xlsx)</button></div>';
+      '<button class="btn ghost" onclick="Views.detail.importReviews(\'' + UI.esc(it.asin) + '\')">导入评论(xlsx)</button>' +
+      '<button class="btn primary" onclick="Views.detail.fetchC2(\'' + UI.esc(it.asin) + '\')">抓评论</button></div>';
     h += '<div class="kv">';
     h += '<div class="k">ASIN</div><div>' + UI.esc(it.asin) + '</div>';
     h += '<div class="k">品牌</div><div>' + (brand ? UI.esc(brand) : '<span class="unknown">未知</span>') + '</div>';
@@ -88,9 +89,11 @@
       h += '<div class="muted">暂无五点描述（<span class="unknown">未知</span>，未抓取到或详情页无此内容）</div>';
     }
     h += '</div>';
+    h += '<div class="card card-pad" style="margin-top:12px" id="reviewsCard"><div class="card-title" style="margin-bottom:8px">真实评论 <span class="muted" style="font-size:11.5px" id="reviewsMeta"></span></div><div class="muted" id="reviewsBody">正在检查已导入评论...</div></div>';
     h += '<div class="card card-pad" style="margin-top:12px" id="aiCard"><div class="card-title" style="margin-bottom:8px">AI 分析（WorkBuddy 技能）</div><div class="muted" id="aiBody">正在检查分析结果...</div></div>';
     h += '</div></div>';
     el.innerHTML = h;
+    loadReviews(it.asin);
   }
 
   async function loadAi(asin) {
@@ -158,6 +161,58 @@
       V.detail.exportPack(asin);
     } catch (e) {
       UI.toast('导入评论失败：' + String(e), 'error');
+    }
+  };
+
+  async function loadReviews(asin) {
+    const body = document.getElementById('reviewsBody');
+    const meta = document.getElementById('reviewsMeta');
+    if (!body) return;
+    try {
+      const r = await window.App.invoke('get_reviews', { asin: asin });
+      if (!r || !(r.items || []).length) {
+        body.innerHTML = '<div class="muted">暂无真实评论。点上方「抓评论」一键从 Amazon 抓取（需登录态+代理），或「导入评论(xlsx)」导入卖家精灵评论。</div>';
+        if (meta) meta.textContent = '';
+        return;
+      }
+      const items = r.items || [];
+      const src = r.source === 'c2' ? 'Amazon 一键抓取' : (r.source === 'xlsx' ? 'xlsx 导入' : (r.source || '未知来源'));
+      if (meta) meta.textContent = '· ' + src + ' · ' + items.length + ' 条' + (r.rating ? ' · ' + r.rating + '★' : '') + (r.total ? ' / ' + r.total + ' 评分' : '');
+      let h = '<div style="max-height:420px;overflow:auto">';
+      for (let i = 0; i < items.length; i++) {
+        const x = items[i];
+        const star = (x.star !== null && x.star !== undefined) ? ('<span style="color:#f5b301">★' + x.star + '</span> ') : '';
+        h += '<div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)">' +
+          '<div style="font-size:13px;font-weight:600">' + star + UI.esc(x.title || '') + '</div>' +
+          '<div style="font-size:12px;margin-top:3px;line-height:1.5">' + UI.esc(x.body || '') + '</div>' +
+          (x.date ? '<div class="muted" style="font-size:11px;margin-top:2px">' + UI.esc(x.date) + '</div>' : '') +
+          '</div>';
+      }
+      h += '</div>';
+      body.innerHTML = h;
+    } catch (e) {
+      body.innerHTML = '<div class="muted">' + UI.esc(String(e)) + '</div>';
+    }
+  }
+
+  V.detail.fetchC2 = async function (asin) {
+    UI.toast('正在检测抓评论环境...', '');
+    try {
+      const env = await window.App.invoke('c2_env_check');
+      if (!env || !env.ready) {
+        UI.modal('抓评论前置条件未就绪', '<div style="line-height:1.7">' + UI.esc(env ? env.hint : '环境检测失败') + '</div>' +
+          '<div class="muted" style="margin-top:10px;font-size:12px">步骤：① 打开 FlClash 全局代理（7890）② 在 Edge 登录 Amazon 并完全退出 Edge ③ 运行 tools\\c2\\copy-edge-profile.ps1 拷贝登录态 ④ 回到本页点「抓评论」。</div>',
+          [{ text: '知道了', cls: 'primary' }]);
+        return;
+      }
+      UI.toast('环境就绪，正在从 Amazon 抓取评论（约 20-40 秒）...', '');
+      const r = await window.App.invoke('fetch_c2_reviews', { asin: asin });
+      UI.toast('抓到 ' + r.count + ' 条真实评论，已写入分析包', 'ok');
+      await loadReviews(asin);
+    } catch (e) {
+      UI.modal('抓评论失败', '<div style="line-height:1.6">' + UI.esc(String(e)) + '</div>' +
+        '<div class="muted" style="margin-top:10px;font-size:12px">若提示登录态失效：在 Edge 重新登录 Amazon、完全退出 Edge、重跑 copy-edge-profile.ps1 后再试。</div>',
+        [{ text: '知道了', cls: 'primary' }]);
     }
   };
 
