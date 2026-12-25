@@ -26,7 +26,7 @@
     { id: 'watch', label: '选品池', icon: '★' },
     { id: 'report', label: '选品报告', icon: '✎' },
     { sep: true },
-    { id: 'keyword', label: '关键词研究', icon: '⌕', disabled: true },
+    { id: 'keyword', label: '关键词研究', icon: '⌕' },
     { id: 'listing', label: 'Listing 优化', icon: '✎', disabled: true },
     { id: 'ads', label: '广告投放', icon: '▶', disabled: true },
     { id: 'inventory', label: '库存管理', icon: '▣', disabled: true }
@@ -57,7 +57,7 @@
     if (App.state.history.length > 20) App.state.history.shift();
     App.state.view = view;
     App.state.params = params || {};
-    const titles = { dashboard: '今日看板', categories: '类目榜', detail: '单品详情', watch: '选品池', report: '选品报告', settings: '设置' };
+    const titles = { dashboard: '今日看板', categories: '类目榜', detail: '单品详情', watch: '选品池', report: '选品报告', keyword: '关键词研究', settings: '设置' };
     document.getElementById('topTitle').textContent = titles[view] || view;
     markNav(view);
     try { if (window.Charts) Charts.disposeAll(); } catch (e) { }

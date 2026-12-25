@@ -160,3 +160,15 @@ pub fn get_reviews(
 ) -> Option<serde_json::Value> {
     crate::c2::load_reviews(&state.data_dir(), &asin)
 }
+
+#[tauri::command]
+pub async fn keyword_research(
+    state: State<'_, Arc<AppState>>,
+    input: String,
+) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    let ddir = st.data_dir();
+    let res = crate::keyword::research(&st.client, &ddir, &input).await?;
+    state.log_line("app.log", &format!("keyword research: {} -> {} rows", input, res["result"]["count"]));
+    Ok(res)
+}

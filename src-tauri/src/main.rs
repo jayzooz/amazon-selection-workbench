@@ -2,6 +2,7 @@
 
 mod amazon;
 mod c2;
+mod keyword;
 mod commands;
 mod commands_v02;
 mod crawler;
@@ -129,7 +130,8 @@ fn main() {
             commands_v02::pick_reviews_file,
             commands_v02::c2_env_check,
             commands_v02::fetch_c2_reviews,
-            commands_v02::get_reviews
+            commands_v02::get_reviews,
+            commands_v02::keyword_research
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
