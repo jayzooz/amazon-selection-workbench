@@ -74,7 +74,7 @@ pub struct Category {
     pub zh: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ScorePart {
     pub key: String,
     pub label: String,
@@ -85,7 +85,7 @@ pub struct ScorePart {
     pub note: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ScoredItem {
     pub asin: String,
     pub title: String,
@@ -171,7 +171,7 @@ pub struct Dashboard {
     pub updated_at: String,
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct CategoryView {
     pub slug: String,
     pub name: String,

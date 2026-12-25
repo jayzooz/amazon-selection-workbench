@@ -4,7 +4,8 @@
   const S = {
     cats: [], slug: null, tab: 'bestsellers', data: null,
     filters: { pmin: '', pmax: '', rmin: '', rmax: '', nmin: '', nmax: '', onlyNew: false },
-    sort: { key: 'rank', dir: 1 }
+    sort: { key: 'rank', dir: 1 },
+    nodes: {}, expanded: {}, subNode: null, subHeader: ''
   };
 
   function dotClass(c) {
@@ -32,18 +33,92 @@
   function renderList() {
     const box = document.getElementById('catList');
     if (!box) return;
-    box.innerHTML = S.cats.map(c =>
-      '<button class="cat-item ' + (c.slug === S.slug ? 'active' : '') + '" onclick="Views.categories.select(\'' + UI.esc(c.slug) + '\')">' +
-      '<span class="dot ' + dotClass(c) + '"></span><span class="zh" title="' + UI.esc(c.name) + '">' + UI.esc(c.zh) + '</span>' +
-      '<span style="font-size:11px;opacity:.7">' + (c.best.count || 0) + '/' + (c.new_rel.count || 0) + '</span></button>'
-    ).join('');
+    box.innerHTML = S.cats.map(c => {
+      const exp = !!S.expanded[c.slug];
+      let h = '<div class="cat-item ' + (c.slug === S.slug && !S.subNode ? 'active' : '') + '">' +
+        '<button class="btn small ghost" style="padding:0 4px;font-size:11px" onclick="Views.categories.toggleTree(\'' + UI.esc(c.slug) + '\')" title="展开/加载子类目">' + (exp ? '▾' : '▸') + '</button>' +
+        '<span class="row" style="flex:1;min-width:0;cursor:pointer" onclick="Views.categories.select(\'' + UI.esc(c.slug) + '\')">' +
+        '<span class="dot ' + dotClass(c) + '"></span><span class="zh" title="' + UI.esc(c.name) + '">' + UI.esc(c.zh) + '</span>' +
+        '<span style="font-size:11px;opacity:.7">' + (c.best.count || 0) + '/' + (c.new_rel.count || 0) + '</span></span></div>';
+      if (exp) {
+        const subs = S.nodes[c.slug] || [];
+        if (!subs.length) {
+          h += '<div class="muted" style="font-size:11px;padding:3px 10px 3px 26px">加载中或无子类目…</div>';
+        } else {
+          subs.forEach(function (n) {
+            h += '<div class="cat-item ' + (S.subNode === n.node ? 'active' : '') + '" style="padding-left:24px;cursor:pointer" onclick="Views.categories.selectSub(\'' + UI.esc(n.node) + '\',\'' + UI.esc(n.root) + '\',\'' + UI.esc(n.name).replace(/'/g, "\\'") + '\')">' +
+              '<span class="dot ' + (n.status === 'ok' ? 'ok' : n.status === 'empty' ? 'fail' : 'pending') + '"></span>' +
+              '<span class="zh" title="' + UI.esc(n.name) + '">' + UI.esc(n.name) + '</span>' +
+              '<span style="font-size:11px;opacity:.7">' + (n.best_count || 0) + '/' + (n.new_count || 0) + '</span></div>';
+          });
+        }
+      }
+      return h;
+    }).join('');
   }
 
   V.categories.select = async function (slug) {
     S.slug = slug;
+    S.subNode = null;
+    S.subHeader = '';
     window.App.state.categorySlug = slug;
     renderList();
     await loadCat();
+  };
+
+  V.categories.toggleTree = async function (slug) {
+    S.expanded[slug] = !S.expanded[slug];
+    renderList();
+    if (S.expanded[slug] && !S.nodes[slug]) {
+      S.nodes[slug] = [];
+      renderList();
+      try {
+        S.nodes[slug] = await window.App.invoke('fetch_subtree', { root: slug, parent: '', level: 1 });
+      } catch (e) {
+        S.nodes[slug] = [];
+        UI.toast('加载子类目失败：' + String(e), 'error');
+      }
+      renderList();
+    }
+  };
+
+  V.categories.selectSub = async function (node, root, name) {
+    S.subNode = node;
+    S.subHeader = name + '（' + node + '）';
+    S.subRoot = root;
+    S.subName = name;
+    renderList();
+    const right = document.getElementById('catRight');
+    if (!right) return;
+    right.innerHTML = '<div class="card card-pad"><div class="muted">读取子类目 ' + UI.esc(name) + ' 数据...</div></div>';
+    try {
+      const data = await window.App.invoke('get_subnode_data', { node: node });
+      if (data) {
+        S.data = data;
+        renderRight();
+      } else {
+        right.innerHTML = '<div class="card card-pad"><div class="card-title" style="margin-bottom:10px">' + UI.esc(S.subHeader) + '</div>' +
+          '<div class="muted" style="margin-bottom:10px">该子类目尚未抓取数据。</div>' +
+          '<button class="btn primary" onclick="Views.categories.fetchSub()">抓取此子类目（双榜 Top30）</button></div>';
+      }
+    } catch (e) {
+      right.innerHTML = '<div class="card card-pad">' + UI.empty(String(e)) + '</div>';
+    }
+  };
+
+  V.categories.fetchSub = async function () {
+    const right = document.getElementById('catRight');
+    right.innerHTML = '<div class="card card-pad"><div class="muted">正在抓取子类目 ' + UI.esc(S.subHeader) + '（热销榜 + 新品榜，约 10-30 秒）...</div></div>';
+    try {
+      S.data = await window.App.invoke('fetch_subnode', { root: S.subRoot, node: S.subNode, name: S.subName });
+      renderRight();
+      if (S.nodes[S.slug]) {
+        const n = S.nodes[S.slug].find(x => x.node === S.subNode);
+        if (n) { n.status = 'ok'; n.best_count = S.data.bestsellers.length; n.new_count = S.data.new_releases.length; renderList(); }
+      }
+    } catch (e) {
+      right.innerHTML = '<div class="card card-pad">' + UI.empty(String(e)) + '</div>';
+    }
   };
 
   async function loadCat() {
@@ -71,6 +146,9 @@
     const d = S.data;
     const rows = currentRows();
     right.innerHTML =
+      (S.subNode ? '<div class="card card-pad" style="margin-bottom:12px"><div class="row"><div class="card-title">子类目 · ' + UI.esc(S.subHeader) + '</div>' +
+        '<button class="btn small ghost" style="margin-left:auto" onclick="Views.categories.fetchSub()">重新抓取</button>' +
+        '<button class="btn small ghost" onclick="Views.categories.select(\'' + UI.esc(S.slug) + '\')">返回一级类目</button></div></div>' : '') +
       '<div class="card card-pad" style="margin-bottom:12px">' +
       '<div class="row" style="margin-bottom:8px"><div class="card-title" style="font-size:16px">' + UI.esc(d.zh) + '</div>' +
       '<span class="muted">' + UI.esc(d.name) + '</span><span class="muted">· ' + UI.esc(d.slug) + '</span>' +

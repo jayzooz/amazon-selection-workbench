@@ -1,6 +1,6 @@
 [package]
 name = "amazon-selection-workbench"
-version = "0.1.2"
+version = "0.2.0"
 description = "Amazon 选品工作台（桌面版）"
 authors = ["PUTAOLI"]
 edition = "2021"

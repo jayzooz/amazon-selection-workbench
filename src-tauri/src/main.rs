@@ -2,6 +2,7 @@
 
 mod amazon;
 mod commands;
+mod commands_v02;
 mod crawler;
 mod mdhtml;
 mod model;
@@ -9,6 +10,7 @@ mod report;
 mod scoring;
 mod state;
 mod store;
+mod v02;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -112,7 +114,12 @@ fn main() {
             commands::get_logs,
             commands::check_update,
             commands::install_update,
-            commands::js_log
+            commands::js_log,
+            commands_v02::fetch_subtree,
+            commands_v02::get_subnode_data,
+            commands_v02::fetch_subnode,
+            commands_v02::export_ai_pack,
+            commands_v02::get_ai_result
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

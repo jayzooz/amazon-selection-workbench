@@ -16,6 +16,7 @@
         const d = await window.App.invoke('get_item', { asin: asin, force: !!(params && params.force) });
         current = d;
         draw(el, d);
+        loadAi(asin);
       } catch (e) {
         el.innerHTML = '<div class="card card-pad">' + UI.empty(String(e)) + '</div>';
       }
@@ -69,7 +70,8 @@
       '<button class="btn primary" onclick="App.addToWatch(\'' + UI.esc(it.asin) + '\')">+ 加入选品池</button>' +
       '<button class="btn" onclick="App.openUrl(\'' + UI.esc(it.link) + '\')">在浏览器打开</button>' +
       '<button class="btn" onclick="App.copyText(\'' + UI.esc(it.link) + '\')">复制链接</button>' +
-      '<button class="btn ghost" onclick="App.go(\'detail\',{asin:\'' + UI.esc(it.asin) + '\',force:true})">重新抓取详情</button></div>';
+      '<button class="btn ghost" onclick="App.go(\'detail\',{asin:\'' + UI.esc(it.asin) + '\',force:true})">重新抓取详情</button>' +
+      '<button class="btn" onclick="Views.detail.exportPack(\'' + UI.esc(it.asin) + '\')">导出 AI 分析包</button></div>';
     h += '<div class="kv">';
     h += '<div class="k">ASIN</div><div>' + UI.esc(it.asin) + '</div>';
     h += '<div class="k">品牌</div><div>' + (brand ? UI.esc(brand) : '<span class="unknown">未知</span>') + '</div>';
@@ -85,9 +87,66 @@
       h += '<div class="muted">暂无五点描述（<span class="unknown">未知</span>，未抓取到或详情页无此内容）</div>';
     }
     h += '</div>';
+    h += '<div class="card card-pad" style="margin-top:12px" id="aiCard"><div class="card-title" style="margin-bottom:8px">AI 分析（WorkBuddy 技能）</div><div class="muted" id="aiBody">正在检查分析结果...</div></div>';
     h += '</div></div>';
     el.innerHTML = h;
   }
+
+  async function loadAi(asin) {
+    const body = document.getElementById('aiBody');
+    if (!body) return;
+    try {
+      const r = await window.App.invoke('get_ai_result', { asin: asin });
+      if (!r) {
+        body.innerHTML = '<div class="muted">尚未生成分析结果。点上方「导出 AI 分析包」，在 WorkBuddy 中用 amazon-review-analyzer / amazon-listing-optimization / amazon-keyword-research 等技能分析，并把结果写到 data/ai_results/' + UI.esc(asin) + '/result.json 后即可在此展示。</div>';
+        return;
+      }
+      let h = '<div class="muted" style="font-size:11.5px;margin-bottom:8px">生成时间 ' + UI.esc(r.generated_at || '未知') + ' · 技能 ' + UI.esc((r.skills_used || []).join(', ') || '未知') + '</div>';
+      if (r.review_insights) {
+        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">评论洞察</div><ul class="bullets">';
+        (r.review_insights.pain_points || []).forEach(function (p) { h += '<li>[痛点·' + UI.esc(p.frequency || '') + '] ' + UI.esc(p.point || '') + '</li>'; });
+        (r.review_insights.positive || []).slice(0, 5).forEach(function (x) { h += '<li>[好评] ' + UI.esc(String(x)) + '</li>'; });
+        (r.review_insights.negative || []).slice(0, 5).forEach(function (x) { h += '<li>[差评] ' + UI.esc(String(x)) + '</li>'; });
+        h += '</ul>';
+      }
+      if (r.listing_audit) {
+        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">Listing 诊断</div><ul class="bullets">';
+        if (r.listing_audit.title && r.listing_audit.title.issues) r.listing_audit.title.issues.forEach(function (x) { h += '<li>[标题] ' + UI.esc(String(x)) + '</li>'; });
+        if (r.listing_audit.bullets && r.listing_audit.bullets.issues) r.listing_audit.bullets.issues.forEach(function (x) { h += '<li>[五点] ' + UI.esc(String(x)) + '</li>'; });
+        h += '</ul>';
+      }
+      if (r.keywords) {
+        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">关键词建议</div><div class="row" style="gap:6px;flex-wrap:wrap">';
+        (r.keywords.primary || []).concat(r.keywords.secondary || []).slice(0, 15).forEach(function (k) { h += '<span class="tag tag-newlist">' + UI.esc(String(k)) + '</span>'; });
+        h += '</div>';
+      }
+      if (r.suggestions && r.suggestions.length) {
+        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">行动建议</div><ul class="bullets">';
+        r.suggestions.forEach(function (s) { h += '<li>[' + UI.esc(s.priority || '') + '] ' + UI.esc(s.title || '') + (s.detail ? '：' + UI.esc(s.detail) : '') + '</li>'; });
+        h += '</ul>';
+      }
+      if (r.data_gaps && r.data_gaps.length) {
+        h += '<div class="muted" style="font-size:11.5px;margin-top:8px">数据缺口：' + UI.esc(r.data_gaps.join('；')) + '</div>';
+      }
+      body.innerHTML = h;
+    } catch (e) {
+      body.innerHTML = '<div class="muted">' + UI.esc(String(e)) + '</div>';
+    }
+  }
+
+  V.detail.exportPack = async function (asin) {
+    UI.toast('正在导出分析包...', '');
+    try {
+      const r = await window.App.invoke('export_ai_pack', { asin: asin });
+      UI.modal('AI 分析包已导出', '<div class="muted" style="margin-bottom:8px">目录：' + UI.esc(r.dir) + '</div>' +
+        '<div class="muted" style="margin-bottom:8px">文件：' + UI.esc((r.files || []).join(', ')) + '</div>' +
+        '<textarea readonly style="width:100%;height:150px;font-size:12px">' + UI.esc(r.prompt) + '</textarea>' +
+        '<div class="row" style="margin-top:10px"><button class="btn primary" onclick="App.copyText(' + UI.esc(JSON.stringify(r.prompt)) + ')">复制提示词</button>' +
+        '<button class="btn" onclick="App.openPath(' + UI.esc(JSON.stringify(r.dir)) + ')">打开文件夹</button></div>', [{text:'关闭',cls:'primary'}]);
+    } catch (e) {
+      UI.toast('导出失败：' + String(e), 'error');
+    }
+  };
 
   function bullets(dt) { return (dt && dt.bullets) ? dt.bullets : []; }
 
