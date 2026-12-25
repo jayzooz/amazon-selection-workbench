@@ -386,55 +386,78 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
     st.cancel.store(false, Ordering::SeqCst);
     st.log_line("crawl.log", &format!("=== retry_failed {} pages ===", failures.len()));
     let total = failures.len();
+    // 失败集合：默认保留全部，成功的页移除；空榜单不算失败也移除。
+    // 每轮结束把该集合写回 summary.failures，避免下次重试复用最初的失败列表。
+    let mut remaining: Vec<CrawlFailure> = failures.clone();
     let mut done = 0usize;
     let mut ok = 0usize;
     let mut fail = 0usize;
+    let mut captcha_streak = 0u32;
     for f in &failures {
-            if st.cancel.load(Ordering::SeqCst) {
-                break;
+        if st.cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let cat = match cats.iter().find(|c| c.slug == f.slug) {
+            Some(c) => c.clone(),
+            None => continue,
+        };
+        let current = format!("{} · {}", cat.zh, f.list);
+        // 节流：连续验证码时延长等待，缓解限流
+        let (lo, span) = if captcha_streak > 0 {
+            (8.0 + (captcha_streak.min(4) as f64) * 4.0, 6.0)
+        } else {
+            (3.0, 3.0)
+        };
+        amazon::sleep_rand(lo, span).await;
+        emit(&app, "progress", done, total, &current, &format!("重试 {}/{} {}", done + 1, total, current), None, None);
+        let lf = amazon::fetch_list_with_retry(&st.client, &f.list, &cat, 3).await;
+        match lf {
+            Ok(lf) => {
+                ok += 1;
+                captcha_streak = 0;
+                remaining.retain(|x| !(x.slug == f.slug && x.list == f.list));
+                let lst = ListStatus {
+                    status: "ok".to_string(),
+                    count: lf.items.len(),
+                    attempts: lf.attempts,
+                    error: None,
+                    fetched_at: Some(amazon::now_iso()),
+                };
+                apply_group(&mut snap, &f.list, &cat, &lst, lf.items);
+                st.log_line("crawl.log", &format!("RETRY OK {} {} count={}", f.slug, f.list, lst.count));
+                emit(&app, "log", done + 1, total, &current, &format!("重试成功：{}", current), Some(true), None);
             }
-            let cat = match cats.iter().find(|c| c.slug == f.slug) {
-                Some(c) => c.clone(),
-                None => continue,
-            };
-            let current = format!("{} · {}", cat.zh, f.list);
-            emit(&app, "progress", done, total, &current, &format!("重试 {}", current), None, None);
-            let lf = amazon::fetch_list_with_retry(&st.client, &f.list, &cat, 3).await;
-            match lf {
-                Ok(lf) => {
-                    ok += 1;
-                    let lst = ListStatus {
-                        status: "ok".to_string(),
-                        count: lf.items.len(),
-                        attempts: lf.attempts,
-                        error: None,
-                        fetched_at: Some(amazon::now_iso()),
-                    };
-                    apply_group(&mut snap, &f.list, &cat, &lst, lf.items);
-                    st.log_line("crawl.log", &format!("RETRY OK {} {} count={}", f.slug, f.list, lst.count));
-                    emit(&app, "log", done + 1, total, &current, &format!("重试成功：{}", current), Some(true), None);
+            Err((msg, att)) => {
+                fail += 1;
+                let is_empty = msg.starts_with("空榜单:");
+                let is_captcha = msg.contains("验证码") || msg.contains("3781 字节");
+                if is_captcha { captcha_streak += 1; } else { captcha_streak = 0; }
+                let status = if is_empty { "empty" } else { "failed" };
+                if is_empty {
+                    remaining.retain(|x| !(x.slug == f.slug && x.list == f.list));
+                } else if let Some(x) = remaining.iter_mut().find(|x| x.slug == f.slug && x.list == f.list) {
+                    x.attempts = att;
+                    x.error = msg.clone();
                 }
-                Err((msg, att)) => {
-                    fail += 1;
-                    let status = if msg.starts_with("空榜单:") { "empty" } else { "failed" };
-                    let lst = ListStatus {
-                        status: status.to_string(),
-                        count: 0,
-                        attempts: att,
-                        error: Some(msg.clone()),
-                        fetched_at: Some(amazon::now_iso()),
-                    };
-                    apply_group(&mut snap, &f.list, &cat, &lst, vec![]);
-                    st.log_line("crawl.log", &format!("RETRY FAIL {} {} err={}", f.slug, f.list, msg));
-                    emit(&app, "log", done + 1, total, &current, &format!("重试失败：{}（{}）", current, msg), Some(false), None);
-                }
+                let lst = ListStatus {
+                    status: status.to_string(),
+                    count: 0,
+                    attempts: att,
+                    error: Some(msg.clone()),
+                    fetched_at: Some(amazon::now_iso()),
+                };
+                apply_group(&mut snap, &f.list, &cat, &lst, vec![]);
+                st.log_line("crawl.log", &format!("RETRY {} {} {} err={}", if is_empty { "EMPTY" } else { "FAIL" }, f.slug, f.list, msg));
+                emit(&app, "log", done + 1, total, &current, &format!("重试{}：{}（{}）", if is_empty { "空榜单" } else { "失败" }, current, msg), Some(is_empty), None);
             }
-            done += 1;
-            snap.generated_at = amazon::now_iso();
+        }
+        done += 1;
+        snap.generated_at = amazon::now_iso();
         let _ = store::save_snapshot(&ddir, &snap);
     }
-    let summary_msg = format!("重试完成：成功 {} 页 / 仍失败 {} 页", ok, fail);
-    st.log_line("crawl.log", &format!("=== retry done ok={} fail={} ===", ok, fail));
+    let still = remaining.len();
+    let summary_msg = format!("重试完成：成功 {} 页 / 仍失败 {} 页（剩余待重试 {}）", ok, fail, still);
+    st.log_line("crawl.log", &format!("=== retry done ok={} fail={} remaining={} ===", ok, fail, still));
     {
         let mut cs = st.crawl.lock().unwrap();
         cs.running = false;
@@ -444,12 +467,13 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
         cs.total = total;
         if let Some(s) = cs.summary.as_mut() {
             s.pages_ok += ok;
-            s.pages_failed = fail;
+            s.pages_failed = still;
+            s.failures = remaining;
             s.message = summary_msg.clone();
         }
     }
     st.save_crawl_status();
-    emit(&app, "done", done, total, "", &summary_msg, Some(fail == 0), None);
+    emit(&app, "done", done, total, "", &summary_msg, Some(still == 0), None);
     st.crawling.store(false, Ordering::SeqCst);
     done
 }

@@ -518,10 +518,31 @@ pub fn build_category_view(d: &Path, slug: &str) -> Result<CategoryView, String>
 pub fn find_item(d: &Path, asin: &str) -> Result<(ScoredItem, String), String> {
     let date = latest_date(d).ok_or_else(|| "暂无快照数据".to_string())?;
     let (_, dv) = derive_at(d, &date)?;
-    match dv.by_asin.get(asin) {
-        Some(s) => Ok((s.clone(), date)),
-        None => Err(format!("最新快照中未找到 ASIN {}", asin)),
+    if let Some(s) = dv.by_asin.get(asin) {
+        return Ok((s.clone(), date));
     }
+    // 回退：子类目/任意节点的榜单数据单独存在 subnodes/<node>.json（CategoryView），
+    // 主快照不包含这些 ASIN。扫描所有节点视图，命中即可进详情。
+    let sub_dir = d.join("subnodes");
+    if let Ok(entries) = std::fs::read_dir(&sub_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+        for p in files {
+            if let Ok(txt) = std::fs::read_to_string(&p) {
+                if let Ok(view) = serde_json::from_str::<CategoryView>(&txt) {
+                    for s in view.bestsellers.iter().chain(view.new_releases.iter()) {
+                        if s.asin == asin {
+                            return Ok((s.clone(), view.date.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err(format!("最新快照中未找到 ASIN {}", asin))
 }
 
 pub fn load_watchlist(d: &Path) -> Vec<WatchEntry> {
