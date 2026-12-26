@@ -3,6 +3,7 @@
 mod amazon;
 mod c2;
 mod keyword;
+mod review_charts;
 mod commands;
 mod commands_v02;
 mod crawler;
@@ -121,6 +122,7 @@ fn main() {
             commands::check_update,
             commands::install_update,
             commands::js_log,
+            commands::probe_crawl_proxy,
             commands_v02::fetch_subtree,
             commands_v02::get_subnode_data,
             commands_v02::fetch_subnode,
@@ -131,7 +133,8 @@ fn main() {
             commands_v02::c2_env_check,
             commands_v02::fetch_c2_reviews,
             commands_v02::get_reviews,
-            commands_v02::keyword_research
+            commands_v02::keyword_research,
+            commands_v02::get_review_charts
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -32,7 +32,7 @@ pub async fn fetch_subtree(
         }
     }
     let lv = level.unwrap_or(1);
-    let tree = v02::fetch_subtree(&st.client, &root, &parent, lv).await?;
+    let tree = v02::fetch_subtree(&st.http(), &root, &parent, lv).await?;
     // merge cached status/counts
     let mut nodes = tree.nodes;
     for n in &mut nodes {
@@ -79,7 +79,7 @@ pub async fn fetch_subnode(
             return Ok(v);
         }
     }
-    let view = v02::fetch_subnode(&st.client, &root, &node, &name).await?;
+    let view = v02::fetch_subnode(&st.http(), &root, &node, &name).await?;
     v02::save_subnode_view(&ddir, &node, &view);
     st.log_line(
         "app.log",
@@ -168,7 +168,15 @@ pub async fn keyword_research(
 ) -> Result<serde_json::Value, String> {
     let st = state.inner().clone();
     let ddir = st.data_dir();
-    let res = crate::keyword::research(&st.client, &ddir, &input).await?;
+    let res = crate::keyword::research(&st.http(), &ddir, &input).await?;
     state.log_line("app.log", &format!("keyword research: {} -> {} rows", input, res["result"]["count"]));
     Ok(res)
+}
+
+#[tauri::command]
+pub fn get_review_charts(
+    state: State<'_, Arc<AppState>>,
+    asin: String,
+) -> serde_json::Value {
+    crate::review_charts::build(&state.data_dir(), &asin)
 }

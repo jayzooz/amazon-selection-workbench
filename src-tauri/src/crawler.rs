@@ -76,6 +76,8 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
             pages_ok: 0,
             pages_failed: 0,
             pages_empty: 0,
+            pages_captcha: 0,
+            pages_network: 0,
             items_total: 0,
             unique_asins: 0,
             price_missing: 0,
@@ -92,9 +94,47 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     let ddir = st.data_dir();
     let _ = std::fs::create_dir_all(&ddir);
     st.log_line("crawl.log", &format!("=== start {} auto={} ===", today, auto));
+
+    // 开抓前探测代理/网络：出口不可用立刻中止，不空跑 80 页全失败
+    let probe = crate::commands::probe_crawl_proxy_inner(&st).await;
+    if !probe.0 {
+        let reason = probe.1;
+        st.log_line("crawl.log", &format!("=== aborted before crawl: {} ===", reason));
+        let summary = CrawlSummary {
+            date: today.clone(),
+            started_at: started_at.clone(),
+            finished_at: amazon::now_iso(),
+            duration_secs: started.elapsed().as_secs(),
+            total_categories: 0,
+            pages_ok: 0,
+            pages_failed: 0,
+            pages_empty: 0,
+            pages_captcha: 0,
+            pages_network: 0,
+            items_total: 0,
+            unique_asins: 0,
+            price_missing: 0,
+            failures: vec![],
+            aborted: true,
+            message: reason.clone(),
+        };
+        {
+            let mut cs = st.crawl.lock().unwrap();
+            cs.running = false;
+            cs.paused = false;
+            cs.message = reason.clone();
+            cs.finished_at = Some(amazon::now_iso());
+            cs.summary = Some(summary.clone());
+        }
+        st.save_crawl_status();
+        emit(&app, "done", 0, 0, "", &reason, Some(false), Some(summary.clone()));
+        st.crawling.store(false, Ordering::SeqCst);
+        return summary;
+    }
+    st.log_line("crawl.log", &format!("probe ok: {}", probe.1));
     emit(&app, "start", 0, 0, "", "正在获取类目导航...", None, None);
 
-    let cats = match amazon::fetch_categories(&st.client).await {
+    let cats = match amazon::fetch_categories(&st.http()).await {
         Ok(c) => {
             st.log_line("crawl.log", &format!("categories fetched: {}", c.len()));
             store::save_cat_cache(&ddir, &c);
@@ -159,6 +199,10 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     let mut aborted = false;
     let mut abort_msg = String::new();
     let mut captcha_streak = 0u32;
+    let mut network_streak = 0u32;
+    let mut pages_captcha = 0usize;
+    let mut pages_network = 0usize;
+    const NETWORK_ABORT_THRESHOLD: u32 = 5;
     let throttle_sec = {
         let s = st.settings.lock().unwrap();
         s.throttle_sec.clamp(3, 15)
@@ -229,9 +273,10 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                 fetched_at: Some(amazon::now_iso()),
             };
             let mut new_items: Vec<RawItem> = Vec::new();
-            match amazon::fetch_list_with_retry(&st.client, kind, c, 3).await {
+            match amazon::fetch_list_with_retry(&st.http(), kind, c, 3).await {
                 Ok(lf) => {
                     captcha_streak = 0;
+                    network_streak = 0;
                     let n = lf.items.len();
                     new_items = lf.items;
                     lst.status = "ok".to_string();
@@ -258,6 +303,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                     lst.error = Some(msg.clone());
                     if msg.starts_with("空榜单:") {
                         captcha_streak = 0;
+                        network_streak = 0;
                         lst.status = "empty".to_string();
                         pages_empty += 1;
                         st.log_line(
@@ -275,10 +321,19 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                             None,
                         );
                     } else {
-                        if msg.contains("验证码") || msg.contains("3781 字节") {
+                        let is_network = msg.starts_with("网络错误") || msg.starts_with("HTTP 错误");
+                        let is_captcha = msg.contains("验证码") || msg.contains("3781 字节");
+                        if is_captcha {
                             captcha_streak += 1;
+                            pages_captcha += 1;
                         } else {
                             captcha_streak = 0;
+                        }
+                        if is_network {
+                            network_streak += 1;
+                            pages_network += 1;
+                        } else {
+                            network_streak = 0;
                         }
                         pages_failed += 1;
                         failures.push(CrawlFailure {
@@ -288,9 +343,10 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                             attempts: att,
                             error: msg.clone(),
                         });
+                        let tag = if is_network { "NET" } else if is_captcha { "CAPTCHA" } else { "FAIL" };
                         st.log_line(
                             "crawl.log",
-                            &format!("FAIL {} {} attempts={} err={}", c.slug, kind, att, msg),
+                            &format!("{} {} {} attempts={} err={}", tag, c.slug, kind, att, msg),
                         );
                         emit(
                             &app,
@@ -298,7 +354,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
                             done + 1,
                             total,
                             &current,
-                            &format!("失败：{}（{}）", current, msg),
+                            &format!("{}：{}（{}）", if is_network { "网络错误" } else { "失败" }, current, msg),
                             Some(false),
                             None,
                         );
@@ -314,6 +370,12 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
             {
                 let mut cs = st.crawl.lock().unwrap();
                 cs.done = done;
+            }
+            if network_streak >= NETWORK_ABORT_THRESHOLD {
+                aborted = true;
+                abort_msg = format!("连续 {} 页网络错误（代理/出口掉线），已中止本轮，已抓数据已保存；网络恢复后点「重试失败页」续抓", network_streak);
+                st.log_line("crawl.log", &format!("=== abort: {} ===", abort_msg));
+                break 'outer;
             }
             if done == 4 && pages_ok == 0 {
                 aborted = true;
@@ -334,7 +396,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     } else if failures.is_empty() {
         "抓取完成".to_string()
     } else {
-        format!("抓取完成，{} 页失败", pages_failed)
+        format!("抓取完成，{} 页失败（验证码 {} / 网络错误 {}）", pages_failed, pages_captcha, pages_network)
     };
     let summary = CrawlSummary {
         date: today.clone(),
@@ -345,6 +407,8 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
         pages_ok,
         pages_failed,
         pages_empty,
+        pages_captcha,
+        pages_network,
         items_total,
         unique_asins,
         price_missing,
@@ -367,8 +431,8 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     st.log_line(
         "crawl.log",
         &format!(
-            "=== done ok={} failed={} empty={} items={} unique={} price_missing={} duration={}s msg={} ===",
-            pages_ok, pages_failed, pages_empty, items_total, unique_asins, price_missing, duration_secs, msg
+            "=== done ok={} failed={} captcha={} network={} empty={} items={} unique={} price_missing={} duration={}s msg={} ===",
+            pages_ok, pages_failed, pages_captcha, pages_network, pages_empty, items_total, unique_asins, price_missing, duration_secs, msg
         ),
     );
     emit(&app, "done", done, total, "", &msg, Some(!aborted), Some(summary.clone()));
@@ -377,7 +441,7 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
     // 空榜单 EMPTY 不在 failures 中、不会重试；仍失败的保留状态供下次手动重试。
     if !aborted && !failures.is_empty() {
         st.log_line("crawl.log", "=== auto retry after full crawl ===");
-        run_retry_failed(app, st).await;
+        run_retry_failed(app, st, true).await;
     }
     summary
 }
@@ -386,7 +450,8 @@ pub async fn run_crawl(app: AppHandle, st: Arc<AppState>, auto: bool) -> CrawlSu
 
 
 /// 只重抓上一次汇总中「失败」的页（不含空榜单），合并进当天快照。返回重抓页数。
-pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
+/// skip_network=true 时跳过网络错误页（自动重试用，等出口恢复后再手动重试）
+pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>, skip_network: bool) -> usize {
     let ddir = st.data_dir();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut snap = match store::load_snapshot(&ddir, &today) {
@@ -420,12 +485,22 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
     let mut ok = 0usize;
     let mut fail = 0usize;
     let mut captcha_streak = 0u32;
+    let mut network_streak = 0u32;
     let throttle_sec = {
         let s = st.settings.lock().unwrap();
         s.throttle_sec.clamp(3, 15)
     } as f64;
     for f in &failures {
         if st.cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        // 自动重试时跳过网络错误页，留待出口恢复后手动重试
+        if skip_network && (f.error.starts_with("网络错误") || f.error.starts_with("HTTP 错误")) {
+            done += 1;
+            continue;
+        }
+        if network_streak >= 5 {
+            st.log_line("crawl.log", "=== retry abort: 连续 5 页网络错误，等出口恢复后再重试 ===");
             break;
         }
         let cat = match cats.iter().find(|c| c.slug == f.slug) {
@@ -441,11 +516,12 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
         };
         amazon::sleep_rand(lo, span).await;
         emit(&app, "progress", done, total, &current, &format!("重试 {}/{} {}", done + 1, total, current), None, None);
-        let lf = amazon::fetch_list_with_retry(&st.client, &f.list, &cat, 3).await;
+        let lf = amazon::fetch_list_with_retry(&st.http(), &f.list, &cat, 3).await;
         match lf {
             Ok(lf) => {
                 ok += 1;
                 captcha_streak = 0;
+                network_streak = 0;
                 remaining.retain(|x| !(x.slug == f.slug && x.list == f.list));
                 let lst = ListStatus {
                     status: "ok".to_string(),
@@ -462,7 +538,9 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
                 fail += 1;
                 let is_empty = msg.starts_with("空榜单:");
                 let is_captcha = msg.contains("验证码") || msg.contains("3781 字节");
+                let is_network = msg.starts_with("网络错误") || msg.starts_with("HTTP 错误");
                 if is_captcha { captcha_streak += 1; } else { captcha_streak = 0; }
+                if is_network { network_streak += 1; } else { network_streak = 0; }
                 let status = if is_empty { "empty" } else { "failed" };
                 if is_empty {
                     remaining.retain(|x| !(x.slug == f.slug && x.list == f.list));
@@ -478,7 +556,8 @@ pub async fn run_retry_failed(app: AppHandle, st: Arc<AppState>) -> usize {
                     fetched_at: Some(amazon::now_iso()),
                 };
                 apply_group(&mut snap, &f.list, &cat, &lst, vec![]);
-                st.log_line("crawl.log", &format!("RETRY {} {} {} err={}", if is_empty { "EMPTY" } else { "FAIL" }, f.slug, f.list, msg));
+                let rtag = if is_empty { "EMPTY" } else if is_network { "RETRY_NET" } else if is_captcha { "RETRY_CAPTCHA" } else { "FAIL" };
+                st.log_line("crawl.log", &format!("{} {} {} err={}", rtag, f.slug, f.list, msg));
                 emit(&app, "log", done + 1, total, &current, &format!("重试{}：{}（{}）", if is_empty { "空榜单" } else { "失败" }, current, msg), Some(is_empty), None);
             }
         }

@@ -110,6 +110,12 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     if !(3..=15).contains(&s.throttle_sec) {
         return Err("页间节流需在 3 到 15 秒之间".to_string());
     }
+    if let Some(p) = &s.crawl_proxy {
+        let p = p.trim();
+        if !p.is_empty() && !(p.starts_with("http://") || p.starts_with("https://")) {
+            return Err("抓取代理需以 http:// 或 https:// 开头，留空则直连".to_string());
+        }
+    }
     if let Some(ep) = &s.update_endpoint {
         let e = ep.trim();
         if !e.is_empty() && !(e.starts_with("http://") || e.starts_with("https://")) {
@@ -138,7 +144,14 @@ pub fn save_settings(
             Some(e) if !e.trim().is_empty() => Some(e.trim().to_string()),
             _ => None,
         };
+        s.crawl_proxy = match &settings.crawl_proxy {
+            Some(p) if !p.trim().is_empty() => Some(p.trim().to_string()),
+            _ => None,
+        };
+        let proxy = s.crawl_proxy.clone();
         *cur = s;
+        // 代理设置变更后重建抓取客户端
+        state.set_client(crate::state::build_client(&proxy));
     }
     state.save_settings()?;
     let _ = std::fs::create_dir_all(state.data_dir());
@@ -240,7 +253,7 @@ pub fn retry_failed(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(
     }
     let st = state.inner().clone();
     tauri::async_runtime::spawn(async move {
-        crawler::run_retry_failed(app, st).await;
+        crawler::run_retry_failed(app, st, false).await;
     });
     Ok(())
 }
@@ -274,7 +287,7 @@ pub async fn get_item(
     let detail = match cached {
         Some(c) if !force && detail_is_fresh(&c) => c,
         other => {
-            let d = amazon::fetch_detail(&st.client, &asin).await;
+            let d = amazon::fetch_detail(&st.http(), &asin).await;
             if d.ok {
                 let _ = std::fs::create_dir_all(ddir.join("details"));
                 if let Ok(t) = serde_json::to_string(&d) {
@@ -555,4 +568,46 @@ pub async fn install_update(
 #[tauri::command]
 pub fn js_log(state: State<'_, Arc<AppState>>, msg: String) {
     state.log_line("app.log", &format!("[ui] {}", msg));
+}
+
+/// 探测当前抓取代理/网络是否可用（返回 (是否可用, 提示)）
+pub async fn probe_crawl_proxy_inner(st: &Arc<AppState>) -> (bool, String) {
+    let proxy = st.settings.lock().unwrap().crawl_proxy.clone();
+    let client = crate::state::build_client(&proxy);
+    let mode = match &proxy {
+        Some(p) if !p.trim().is_empty() => format!("代理 {}", p.trim()),
+        _ => "直连".to_string(),
+    };
+    let has_proxy = proxy.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false);
+    let url = format!("{}/gp/bestsellers/", crate::amazon::BASE);
+    let (ready, hint) = match crate::amazon::fetch_html(&client, &url).await {
+        Ok(_) => (true, format!("{} 可用：Amazon 页面正常，可以开始抓取", mode)),
+        Err(e) => {
+            let m = e.msg();
+            if m.starts_with("网络错误") || m.starts_with("HTTP 错误") {
+                let h = if has_proxy {
+                    format!("代理/网络不可用：{} 连不上或 Amazon 返回 {}, 请检查 FlClash 7890 是否运行后重试", mode, m)
+                } else {
+                    format!("网络不可用：直连 Amazon 失败（{}），请检查网络或到设置里填抓取代理（如 http://127.0.0.1:7890）", m)
+                };
+                (false, h)
+            } else if m.contains("验证码") {
+                (true, format!("{} 网络通，但 Amazon 返回验证码页，抓取时会自动退避重试", mode))
+            } else {
+                (false, format!("{} 探测失败：{}", mode, m))
+            }
+        }
+    };
+    (ready, hint)
+}
+
+/// 探测当前抓取代理/网络是否可用（开始抓取前调用，避免空跑 80 页全失败）
+#[tauri::command]
+pub async fn probe_crawl_proxy(state: State<'_, Arc<AppState>>) -> Result<serde_json::Value, String> {
+    let (ready, hint) = probe_crawl_proxy_inner(&state).await;
+    let mode = match &state.settings.lock().unwrap().crawl_proxy {
+        Some(p) if !p.trim().is_empty() => format!("代理 {}", p.trim()),
+        _ => "直连".to_string(),
+    };
+    Ok(serde_json::json!({ "ready": ready, "mode": mode, "hint": hint }))
 }

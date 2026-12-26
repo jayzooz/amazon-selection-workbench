@@ -279,6 +279,10 @@ pub struct CrawlSummary {
     pub pages_failed: usize,
     #[serde(default)]
     pub pages_empty: usize,
+    #[serde(default)]
+    pub pages_captcha: usize,
+    #[serde(default)]
+    pub pages_network: usize,
     pub items_total: usize,
     pub unique_asins: usize,
     pub price_missing: usize,

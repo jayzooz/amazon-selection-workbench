@@ -100,42 +100,128 @@
     const body = document.getElementById('aiBody');
     if (!body) return;
     try {
-      const r = await window.App.invoke('get_ai_result', { asin: asin });
-      if (!r) {
+      const [r, charts] = await Promise.all([
+        window.App.invoke('get_ai_result', { asin: asin }),
+        window.App.invoke('get_review_charts', { asin: asin })
+      ]);
+      if (!r && !charts) {
         body.innerHTML = '<div class="muted">尚未生成分析结果。点上方「导出 AI 分析包」，在 WorkBuddy 中用 amazon-review-analyzer / amazon-listing-optimization / amazon-keyword-research 等技能分析，并把结果写到 data/ai_results/' + UI.esc(asin) + '/result.json 后即可在此展示。</div>';
         return;
       }
-      let h = '<div class="muted" style="font-size:11.5px;margin-bottom:8px">生成时间 ' + UI.esc(r.generated_at || '未知') + ' · 技能 ' + UI.esc((r.skills_used || []).join(', ') || '未知') + '</div>';
-      if (r.review_insights) {
-        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">评论洞察</div><ul class="bullets">';
-        (r.review_insights.pain_points || []).forEach(function (p) { h += '<li>[痛点·' + UI.esc(p.frequency || '') + '] ' + UI.esc(p.point || '') + '</li>'; });
-        (r.review_insights.positive || []).slice(0, 5).forEach(function (x) { h += '<li>[好评] ' + UI.esc(String(x)) + '</li>'; });
-        (r.review_insights.negative || []).slice(0, 5).forEach(function (x) { h += '<li>[差评] ' + UI.esc(String(x)) + '</li>'; });
-        h += '</ul>';
+
+      // 1) 一屏看懂摘要
+      const sum = (charts && charts.summary) || {};
+      let h = '<div style="background:var(--card-bg,rgba(127,127,127,.06));border-left:3px solid #ff6a3d;padding:10px 12px;border-radius:6px;margin-bottom:10px">' +
+        '<div style="font-size:14.5px;font-weight:700;line-height:1.5;margin-bottom:6px">' + UI.esc(sum.headline || '一句话结论待生成') + '</div>';
+      (sum.bullets || []).forEach(function (b) {
+        h += '<div style="font-size:12.5px;line-height:1.6;margin:3px 0">' + UI.esc(b) + '</div>';
+      });
+      h += '</div>';
+
+      // 2) 可视化图表
+      const c = (charts && charts.charts) || {};
+      const disclaimer = (charts && charts.disclaimer) || '';
+      if (!charts || !charts.has_reviews) {
+        h += '<div class="banner" style="margin-bottom:10px">' + UI.esc(disclaimer || '无评论数据：请在详情页点「抓评论」或「导入评论(xlsx)」后再来看图。') + '</div>';
+      } else {
+        h += '<div class="muted" style="font-size:11.5px;margin-bottom:8px">' + UI.esc(disclaimer) +
+          (r ? ' · 分析生成 ' + UI.esc(r.generated_at || '未知') : '') + '</div>';
+        h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px">' +
+          '<div><div class="card-title" style="font-size:13px;margin-bottom:4px">星级分布（' + charts.sample_n + ' 条样本）</div><div class="kw-chart" id="aiStar" style="height:210px"></div></div>' +
+          '<div><div class="card-title" style="font-size:13px;margin-bottom:4px">痛点 / 预期差提及次数</div><div class="kw-chart" id="aiExpect" style="height:210px"></div></div>' +
+          '<div><div class="card-title" style="font-size:13px;margin-bottom:4px">评论主题词频次</div><div class="kw-chart" id="aiWords" style="height:240px"></div></div>' +
+          '<div><div class="card-title" style="font-size:13px;margin-bottom:4px">痛点 Top（样本频次）</div><div class="kw-chart" id="aiPain" style="height:240px"></div></div>' +
+          '</div>';
       }
-      if (r.listing_audit) {
-        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">Listing 诊断</div><ul class="bullets">';
-        if (r.listing_audit.title && r.listing_audit.title.issues) r.listing_audit.title.issues.forEach(function (x) { h += '<li>[标题] ' + UI.esc(String(x)) + '</li>'; });
-        if (r.listing_audit.bullets && r.listing_audit.bullets.issues) r.listing_audit.bullets.issues.forEach(function (x) { h += '<li>[五点] ' + UI.esc(String(x)) + '</li>'; });
-        h += '</ul>';
+
+      // 3) 详细分析折叠
+      let detail = '';
+      if (r && r.review_insights) {
+        detail += '<div class="card-title" style="font-size:13px;margin:8px 0 4px">评论洞察（好评 ' + (c.positive_count || 0) + ' 条 / 差评 ' + (c.negative_count || 0) + ' 条）</div><ul class="bullets">';
+        (r.review_insights.pain_points || []).forEach(function (p) { detail += '<li>[痛点·' + UI.esc(p.frequency || '') + '] ' + UI.esc(p.point || '') + '</li>'; });
+        (r.review_insights.positive || []).slice(0, 6).forEach(function (x) { detail += '<li>[好评] ' + UI.esc(String(x)) + '</li>'; });
+        (r.review_insights.negative || []).slice(0, 6).forEach(function (x) { detail += '<li>[差评] ' + UI.esc(String(x)) + '</li>'; });
+        detail += '</ul>';
       }
-      if (r.keywords) {
-        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">关键词建议</div><div class="row" style="gap:6px;flex-wrap:wrap">';
-        (r.keywords.primary || []).concat(r.keywords.secondary || []).slice(0, 15).forEach(function (k) { h += '<span class="tag tag-newlist">' + UI.esc(String(k)) + '</span>'; });
-        h += '</div>';
+      if (r && r.listing_audit) {
+        detail += '<div class="card-title" style="font-size:13px;margin:8px 0 4px">Listing 诊断</div><ul class="bullets">';
+        if (r.listing_audit.title && r.listing_audit.title.issues) r.listing_audit.title.issues.forEach(function (x) { detail += '<li>[标题] ' + UI.esc(String(x)) + '</li>'; });
+        if (r.listing_audit.bullets && r.listing_audit.bullets.issues) r.listing_audit.bullets.issues.forEach(function (x) { detail += '<li>[五点] ' + UI.esc(String(x)) + '</li>'; });
+        detail += '</ul>';
       }
-      if (r.suggestions && r.suggestions.length) {
-        h += '<div class="card-title" style="font-size:13.5px;margin:10px 0 6px">行动建议</div><ul class="bullets">';
-        r.suggestions.forEach(function (s) { h += '<li>[' + UI.esc(s.priority || '') + '] ' + UI.esc(s.title || '') + (s.detail ? '：' + UI.esc(s.detail) : '') + '</li>'; });
-        h += '</ul>';
+      if (r && r.keywords) {
+        detail += '<div class="card-title" style="font-size:13px;margin:8px 0 4px">关键词建议</div><div class="row" style="gap:6px;flex-wrap:wrap">';
+        (r.keywords.primary || []).concat(r.keywords.secondary || []).slice(0, 15).forEach(function (k) { detail += '<span class="tag tag-newlist">' + UI.esc(String(k)) + '</span>'; });
+        detail += '</div>';
       }
-      if (r.data_gaps && r.data_gaps.length) {
-        h += '<div class="muted" style="font-size:11.5px;margin-top:8px">数据缺口：' + UI.esc(r.data_gaps.join('；')) + '</div>';
+      if (r && r.suggestions && r.suggestions.length) {
+        detail += '<div class="card-title" style="font-size:13px;margin:8px 0 4px">行动建议</div><ul class="bullets">';
+        r.suggestions.forEach(function (s) { detail += '<li>[' + UI.esc(s.priority || '') + '] ' + UI.esc(s.title || '') + (s.detail ? '：' + UI.esc(s.detail) : '') + '</li>'; });
+        detail += '</ul>';
+      }
+      if (detail) {
+        h += '<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;font-weight:600;padding:6px 0">展开详细分析（评论洞察 / Listing / 关键词 / 行动建议）</summary>' +
+          '<div style="margin-top:6px">' + detail + '</div></details>';
+      }
+
+      // 4) 数据缺口单独一块
+      if (r && r.data_gaps && r.data_gaps.length) {
+        h += '<div style="margin-top:10px;padding:10px 12px;border-radius:6px;background:rgba(255,170,0,.08);border:1px solid rgba(255,170,0,.25)">' +
+          '<div class="card-title" style="font-size:13px;margin-bottom:6px">数据缺口（' + r.data_gaps.length + ' 项）</div><ul class="bullets" style="font-size:12px">';
+        r.data_gaps.forEach(function (g) { h += '<li>' + UI.esc(g) + '</li>'; });
+        h += '</ul></div>';
       }
       body.innerHTML = h;
+      if (charts && charts.has_reviews) renderAiCharts(c);
     } catch (e) {
       body.innerHTML = '<div class="muted">' + UI.esc(String(e)) + '</div>';
     }
+  }
+
+  function renderAiCharts(c) {
+    const p = window.Charts && Charts.palette ? Charts.palette() : ['#ff6a3d', '#4c9be8', '#4caf50', '#e8a33d', '#9b6dd6'];
+    const baseGrid = { left: 74, right: 20, top: 12, bottom: 24 };
+    const ax = { axisLine: { show: false }, axisTick: { show: false }, axisLabel: { fontSize: 11 } };
+    const mk = function (id, opt) {
+      const el = document.getElementById(id);
+      if (el && window.Charts) Charts.make(el, opt);
+    };
+    // 星级分布
+    const sd = c.star_dist || [];
+    mk('aiStar', {
+      tooltip: { trigger: 'axis' },
+      grid: baseGrid,
+      xAxis: Object.assign({ type: 'value', minInterval: 1 }, ax),
+      yAxis: Object.assign({ type: 'category', data: sd.map(x => x.star) }, ax),
+      series: [{ type: 'bar', barWidth: 14, data: sd.map(x => x.count), itemStyle: { color: p[0], borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', fontSize: 11 } }]
+    });
+    // 预期差提及
+    const ex = (c.expectations || []).slice().sort((a, b) => b.count - a.count);
+    mk('aiExpect', {
+      tooltip: { trigger: 'axis' },
+      grid: { left: 130, right: 24, top: 10, bottom: 22 },
+      xAxis: Object.assign({ type: 'value', minInterval: 1 }, ax),
+      yAxis: Object.assign({ type: 'category', data: ex.map(x => x.label) }, ax),
+      series: [{ type: 'bar', barWidth: 12, data: ex.map(x => x.count), itemStyle: { color: p[1], borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', fontSize: 11 } }]
+    });
+    // 主题词频
+    const wd = (c.top_words || []).slice().reverse();
+    mk('aiWords', {
+      tooltip: { trigger: 'axis' },
+      grid: { left: 96, right: 24, top: 10, bottom: 22 },
+      xAxis: Object.assign({ type: 'value', minInterval: 1 }, ax),
+      yAxis: Object.assign({ type: 'category', data: wd.map(x => x.word) }, ax),
+      series: [{ type: 'bar', barWidth: 10, data: wd.map(x => x.count), itemStyle: { color: p[2], borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', fontSize: 10 } }]
+    });
+    // 痛点 Top（真实样本提及次数）
+    const pp = (c.pain_points || []).filter(x => x.mentions > 0).slice().reverse();
+    mk('aiPain', {
+      tooltip: { trigger: 'axis', formatter: function (ps) { const x = pp[ps[0].dataIndex] || {}; return (x.point || '') + '<br/>样本提及 ' + ps[0].value + ' 次'; } },
+      grid: { left: 118, right: 24, top: 10, bottom: 22 },
+      xAxis: Object.assign({ type: 'value', minInterval: 1 }, ax),
+      yAxis: Object.assign({ type: 'category', data: pp.map(x => String(x.point || '').split('（')[0].slice(0, 16)) }, ax),
+      series: [{ type: 'bar', barWidth: 14, data: pp.map(x => x.mentions), itemStyle: { color: p[3], borderRadius: [0, 4, 4, 0] }, label: { show: true, position: 'right', fontSize: 11 } }]
+    });
   }
 
   V.detail.exportPack = async function (asin) {

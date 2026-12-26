@@ -175,7 +175,7 @@
       if (retry) retry.style.display = failed > 0 ? '' : 'none';
       setCrawlProgress(s && s.aborted ? p.done : (p.total || 1), p.total || 1);
       const msg = document.getElementById('crMsg');
-      const extra = s ? ('成功 ' + s.pages_ok + ' 页 / 失败 ' + s.pages_failed + ' 页 / 空榜单 ' + (s.pages_empty || 0) + ' 页 · 去重商品 ' + s.unique_asins + ' 个 · 缺价 ' + s.price_missing + ' 个 · 用时 ' + s.duration_secs + ' 秒') : '';
+      const extra = s ? ('成功 ' + s.pages_ok + ' 页 / 失败 ' + s.pages_failed + ' 页（验证码 ' + (s.pages_captcha || 0) + ' / 网络错误 ' + (s.pages_network || 0) + '）/ 空榜单 ' + (s.pages_empty || 0) + ' 页 · 去重商品 ' + s.unique_asins + ' 个 · 缺价 ' + s.price_missing + ' 个 · 用时 ' + s.duration_secs + ' 秒') : '';
       if (msg) msg.textContent = (p.message || '抓取完成') + (extra ? ('（' + extra + '）') : '');
       addCrawlLog((p.message || '完成') + (extra ? (' | ' + extra) : ''));
       const m = App._crawlModal;
@@ -203,6 +203,14 @@
 
   App.startCrawl = async function () {
     try {
+      UI.toast('正在检测抓取代理/网络...', '');
+      const probe = await App.invoke('probe_crawl_proxy');
+      if (probe && !probe.ready) {
+        UI.modal('代理/网络不可用，已中止抓取', '<div style="line-height:1.7">' + UI.esc(probe.hint) + '</div>' +
+          '<div class="muted" style="margin-top:10px;font-size:12px">请打开 FlClash 代理（7890）后，或到「设置 → 抓取代理」调整，再点「刷新数据」。本轮未启动，避免 80 页全部失败。</div>',
+          [{ text: '知道了', cls: 'primary' }]);
+        return;
+      }
       await App.invoke('start_crawl');
     } catch (e) {
       UI.toast(String(e), 'error');

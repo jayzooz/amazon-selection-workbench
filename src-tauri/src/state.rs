@@ -3,7 +3,7 @@ use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 fn def_time() -> String {
     "04:00".to_string()
@@ -17,8 +17,28 @@ fn def_throttle() -> u32 {
     6
 }
 
+fn def_proxy() -> Option<String> {
+    Some("http://127.0.0.1:7890".to_string())
+}
+
 fn def_true() -> bool {
     true
+}
+
+/// 按抓取代理设置构建 reqwest 客户端；proxy 为 None/空 = 直连
+pub fn build_client(proxy: &Option<String>) -> reqwest::Client {
+    let mut b = reqwest::Client::builder()
+        .gzip(true)
+        .timeout(std::time::Duration::from_secs(40));
+    if let Some(p) = proxy {
+        let p = p.trim();
+        if !p.is_empty() {
+            if let Ok(pr) = reqwest::Proxy::all(p) {
+                b = b.proxy(pr);
+            }
+        }
+    }
+    b.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -36,6 +56,9 @@ pub struct Settings {
     /// 页间节流下限秒数（3-15），实际等待 throttle_sec ~ throttle_sec+4 秒
     #[serde(default = "def_throttle")]
     pub throttle_sec: u32,
+    /// 抓取代理（默认 http://127.0.0.1:7890；留空 = 直连）
+    #[serde(default = "def_proxy")]
+    pub crawl_proxy: Option<String>,
 }
 
 impl Default for Settings {
@@ -47,6 +70,7 @@ impl Default for Settings {
             update_endpoint: None,
             auto_crawl: true,
             throttle_sec: def_throttle(),
+            crawl_proxy: def_proxy(),
         }
     }
 }
@@ -69,7 +93,7 @@ pub struct AppState {
     pub paused: AtomicBool,
     pub cancel: AtomicBool,
     pub crawl: Mutex<CrawlStatus>,
-    pub client: reqwest::Client,
+    pub client: RwLock<reqwest::Client>,
 }
 
 impl AppState {
@@ -84,11 +108,7 @@ impl AppState {
             .and_then(|t| serde_json::from_str::<CrawlStatus>(&t).ok())
             .unwrap_or_default();
         crawl.running = false;
-        let client = reqwest::Client::builder()
-            .gzip(true)
-            .timeout(std::time::Duration::from_secs(40))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = build_client(&settings.crawl_proxy);
         AppState {
             base,
             settings: Mutex::new(settings),
@@ -96,8 +116,19 @@ impl AppState {
             paused: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             crawl: Mutex::new(crawl),
-            client,
+            client: RwLock::new(client),
         }
+    }
+
+    pub fn set_client(&self, c: reqwest::Client) {
+        if let Ok(mut guard) = self.client.write() {
+            *guard = c;
+        }
+    }
+
+    /// 取当前客户端的廉价克隆（reqwest::Client 内部 Arc），避免 RwLock guard 跨 await
+    pub fn http(&self) -> reqwest::Client {
+        self.client.read().unwrap().clone()
     }
 
     pub fn data_dir(&self) -> PathBuf {

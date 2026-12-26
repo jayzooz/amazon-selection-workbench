@@ -519,16 +519,12 @@ pub async fn fetch_list_with_retry(
             }
             Err(e) => {
                 last_err = e.msg();
-                if e.is_empty() {
-                    // 空榜单是确定性的，无需重试
+                // 空榜单是确定性的；网络/HTTP 错误不重试（等出口恢复后手动「重试失败页」）
+                if e.is_empty() || matches!(e, FetchError::Network(_) | FetchError::Http(_)) {
                     break;
                 }
                 if attempt + 1 < retries {
-                    if e.is_transient() {
-                        sleep_rand(10.0, 10.0).await;
-                    } else {
-                        sleep_rand(3.0, 2.0).await;
-                    }
+                    sleep_rand(10.0, 10.0).await;
                 }
             }
         }
